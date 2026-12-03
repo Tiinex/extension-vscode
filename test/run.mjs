@@ -1688,7 +1688,8 @@ await test('operator README and deterministic GIF runbook describe the stabilize
     const installedCore = JSON.parse(await fs.readFile(path.join(root, 'node_modules', '@tiinex', 'core', 'package.json'), 'utf8'));
     assert.equal(lock.packages['node_modules/@tiinex/core'].version, installedCore.version);
   } else {
-    assert.equal(manifest.dependencies['@tiinex/core'], '^0.45.0');
+    assert.equal(manifest.dependencies['@tiinex/core'], lock.packages['node_modules/@tiinex/core'].version);
+    assert.equal(lock.packages[''].dependencies['@tiinex/core'], manifest.dependencies['@tiinex/core']);
     assert.equal(lock.packages['node_modules/@tiinex/core'].version, '0.45.0');
   }
   for (const section of ['Clip 1 — Display Options', 'Clip 2 — Incoming exact qualified match', 'Clip 3 — Outgoing Handoff and Pack safety', 'Clip 4 — Staging and commit-message ergonomics']) assert.match(capture, new RegExp(section));
@@ -4639,7 +4640,9 @@ await test('Marketplace surface is release-auditable without embedding a legacy 
   assert.equal(manifest.capabilities?.untrustedWorkspaces?.supported, false);
   assert.equal(manifest.capabilities?.virtualWorkspaces?.supported, false);
   assert.equal(manifest.scripts['release:audit'], 'node scripts/release-check.mjs');
-  assert.equal(manifest.scripts['vscode:prepublish'], 'npm run build && npm run release:audit');
+  assert.equal(manifest.scripts['vscode:prepublish'], 'npm run release:audit && npm run vsix:release');
+  assert.match(manifest.scripts['release:check'], /npm run vsix:release/);
+  assert.ok(vscodeignore.split(/\r?\n/).includes('dist/*.vsix'));
   assert.match(manifest.scripts['release:check'], /npm run validate/);
   assert.match(readme, /Search for \*\*Tiinex\*\*/);
   assert.match(readme, /Install the extension published by \*\*tiinex\*\*/);

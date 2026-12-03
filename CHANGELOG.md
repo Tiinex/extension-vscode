@@ -15,7 +15,9 @@ All notable user-visible changes to Tiinex for VS Code are documented here.
 ### Improved
 
 - Added Marketplace-oriented manifest metadata, publication hygiene, and release auditing.
-- Reworked the README around installation, operator workflows, safety boundaries, settings, and release readiness.
+- Added an explicit official-VSIX content comparison and isolated first-use release probe; retain the lockfile required by the installed Core binding and resolve the Native schema content dependency from the npm registry before release.
+- Reworked the Marketplace README around the user benefit, local-folder and incoming-package quick starts, an actual operator screenshot, troubleshooting, and honest MVP limitations.
+- Pinned the existing locked Core release version; official prepublish and release checks now invoke strict release qualification. Excluded generated VSIX files from official package contents.
 
 ## 0.1.7
 

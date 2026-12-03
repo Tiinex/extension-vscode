@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { qualifyVsixReleaseCoreBinding } from '../scripts/vsix-release-policy.mjs';
+import { qualifyReleaseContentLock } from '../scripts/vsix-release-content.mjs';
+import { qualifyMarketplaceContents } from '../scripts/vsix-marketplace-contents.mjs';
 import { qualifyCoreAgentAbi } from '../scripts/vsix-core-abi.mjs';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const eligible={bindingMode:'installed-package',version:'0.45.0',lockedVersion:'0.45.0',declaredRange:'0.45.0'};
@@ -30,3 +33,42 @@ assert.match(script,/TIINEX_VSIX_RELEASE: '1'/);
 const pkg=JSON.parse(await readFile(path.join(root,'package.json'),'utf8'));
 assert.ok(pkg.scripts['vsix:release'].includes('package-vsix-release.mjs'));
 console.log('PASS Marketplace VSIX release guard rejects local/placeholder/mismatched Core and preserves development-smoke distinction');
+
+// Regression: official vsce's default ignores package-lock.json. The runtime
+// depends on this file; an internal ZIP alone does not catch that failure.
+const ignore = await readFile(path.join(root,'.vscodeignore'),'utf8');
+assert.ok(ignore.split(/\r?\n/).includes('!package-lock.json'));
+const name='@tiinex/native';
+const nativeManifest={dependencies:{[name]:'0.1.0'}};
+const nativeRecord={version:'0.1.0',resolved:'https://registry.npmjs.org/@tiinex/native/-/native-0.1.0.tgz',integrity:'sha512-'+createHash('sha512').update('test-only registry integrity fixture').digest('base64')};
+const nativeLock={packages:{'':{dependencies:{[name]:'0.1.0'}},[`node_modules/${name}`]:nativeRecord}};
+assert.equal(qualifyReleaseContentLock(nativeManifest,nativeLock,name),'0.1.0');
+for(const bad of [{...nativeRecord,integrity:''},{...nativeRecord,integrity:'sha512-Zml4dHVyZQ=='},{...nativeRecord,link:true},{...nativeRecord,version:'0.1.1'},{...nativeRecord,resolved:'file:../native'}]) {
+  assert.throws(()=>qualifyReleaseContentLock(nativeManifest,{packages:{...nativeLock.packages,[`node_modules/${name}`]:bad}},name),/content.lock-mismatch/);
+}
+assert.throws(()=>qualifyReleaseContentLock({dependencies:{[name]:'^0.1.0'}},nativeLock,name),/exact-version-required/);
+const expected=new Map([
+  ['extension/package.json',Buffer.from(JSON.stringify(pkg))],
+  ['extension/package-lock.json',Buffer.from('fixture lock')],
+  ['extension/dist/extension.js',Buffer.from('fixture runtime')],
+  ['extension/node_modules/@tiinex/core/tools/tiinex-portable.mjs',Buffer.from('core bytes')],
+  ['extension/node_modules/@tiinex/native/.topics/.schemas/example.md',Buffer.from('native bytes')],
+  ['extension/skills/tiinex-discovery/SKILL.md',Buffer.from('skill bytes')],
+  ['extension/media/tiinex-marketplace.png',Buffer.from('media bytes')],
+  ['extension/README.md',Buffer.from('source README')],
+  ['extension/CHANGELOG.md',Buffer.from('source changelog')],
+  ['extension.vsixmanifest',Buffer.from('fixture vsix manifest')],
+  ['[Content_Types].xml',Buffer.from('fixture content types')]
+]);
+const actual=new Map(expected); actual.delete('extension/README.md'); actual.delete('extension/CHANGELOG.md'); actual.set('extension/readme.md',Buffer.from('vsce-rewritten README')); actual.set('extension/changelog.md',Buffer.from('vsce-rewritten changelog'));
+assert.equal(qualifyMarketplaceContents(expected,actual).status,'ready');
+for(const key of ['extension/package-lock.json','extension/readme.md','extension/node_modules/@tiinex/native/.topics/.schemas/example.md','extension/skills/tiinex-discovery/SKILL.md']) {
+  const missing=new Map(actual);missing.delete(key);assert.throws(()=>qualifyMarketplaceContents(expected,missing),/required-file-missing|runtime-file-mismatch/);
+}
+const changed=new Map(actual);changed.set('extension/dist/extension.js',Buffer.from('other build'));assert.throws(()=>qualifyMarketplaceContents(expected,changed),/runtime-file-mismatch/);
+for(const key of ['extension/node_modules/unreviewed/package.json','extension/.topics/private.trace.md','extension/dist/stale.vsix']) {
+  const extra=new Map(actual);extra.set(key,Buffer.from('extra'));assert.throws(()=>qualifyMarketplaceContents(expected,extra),/unexpected-runtime-file|development-file/);
+}
+const drift=new Map(actual);drift.set('extension/package.json',Buffer.from(JSON.stringify({...pkg,version:'0.0.0'})));assert.throws(()=>qualifyMarketplaceContents(expected,drift),/manifest-mismatch:version/);
+assert.ok(packager.includes('await verifyVsixFirstUse(bytes)'));
+console.log('PASS Marketplace payload regression rejects missing lock/content/skills, wrong runtime, extra files and changed manifest identity; release content lock is exact and registry-bound');

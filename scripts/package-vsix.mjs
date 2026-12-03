@@ -8,6 +8,8 @@ import { promisify } from 'node:util';
 import { collectVscodeSkillEntries } from './skill-packaging.mjs';
 import { qualifyVsixReleaseCoreBinding } from './vsix-release-policy.mjs';
 import { qualifyCoreAgentAbi } from './vsix-core-abi.mjs';
+import { resolveContentPackages } from './vsix-release-content.mjs';
+import { verifyVsixFirstUse } from './vsix-first-use.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(import.meta.url);
@@ -40,7 +42,8 @@ try { coreAgentAbi = qualifyCoreAgentAbi(JSON.parse(coreProbe.stdout)); }
 catch(error) { throw new Error(`tiinex.vsix.core-agent-abi.unqualified:${String(error?.message||error)}`); }
 
 const packagedManifest = structuredClone(packageJson);
-const packagedLock = JSON.parse(await readFile(path.join(ROOT, 'package-lock.json'), 'utf8'));
+const lockBytes = await readFile(path.join(ROOT, 'package-lock.json'));
+const packagedLock = JSON.parse(lockBytes.toString('utf8'));
 if (binding.bindingMode === 'sibling-source') {
   packagedManifest.dependencies = { ...(packagedManifest.dependencies || {}), [CORE_NAME]: corePackage.version };
   if (!packagedLock.packages?.['']) throw new Error('tiinex.vsix.lock-root-missing');
@@ -51,7 +54,7 @@ if (binding.bindingMode === 'sibling-source') {
 const files = [];
 for (const relative of ['LICENSE', 'NOTICE', 'README.md', 'CHANGELOG.md', 'SUPPORT.md']) files.push([`extension/${relative}`, await readFile(path.join(ROOT, relative))]);
 files.push(['extension/package.json', Buffer.from(`${JSON.stringify(packagedManifest, null, 2)}\n`, 'utf8')]);
-files.push(['extension/package-lock.json', Buffer.from(`${JSON.stringify(packagedLock, null, 2)}\n`, 'utf8')]);
+files.push(['extension/package-lock.json', binding.bindingMode === 'sibling-source' ? Buffer.from(`${JSON.stringify(packagedLock, null, 2)}\n`, 'utf8') : lockBytes]);
 for (const relative of await walk(path.join(ROOT, 'dist'))) {
   if (relative.endsWith('.vsix') || relative.endsWith('.map')) continue;
   files.push([`extension/dist/${relative}`, await readFile(path.join(ROOT, 'dist', relative))]);
@@ -63,6 +66,12 @@ for (const relative of packagedCorePaths) {
   const data = await readFile(path.join(coreRoot, relative));
   coreFiles.push([relative, data]);
   files.push([`extension/node_modules/@tiinex/core/${relative}`, data]);
+}
+const contentPackages = await resolveContentPackages(ROOT, packageJson, packagedLock, releaseQualification.releaseQualified);
+for (const content of contentPackages) {
+  for (const relative of await packageRuntimeFiles(content.root)) {
+    files.push([`extension/node_modules/${content.name}/${relative}`, await readFile(path.join(content.root, relative))]);
+  }
 }
 for (const relative of await walk(path.join(ROOT, 'media'))) files.push([`extension/media/${relative}`, await readFile(path.join(ROOT, 'media', relative))]);
 // The generated VSIX is assembled explicitly, not from .vscodeignore. Ship
@@ -76,12 +85,15 @@ files.unshift(['extension.vsixmanifest', Buffer.from(manifest)], ['[Content_Type
 files.sort((a,b)=>a[0].localeCompare(b[0]));
 await mkdir(path.dirname(OUT), { recursive: true });
 const bytes = zipStored(files);
+const firstUse = releaseQualification.releaseQualified ? await verifyVsixFirstUse(bytes) : null;
 await writeFile(OUT, bytes);
 const candidateSha256 = createHash('sha256').update(bytes).digest('hex');
 console.log(JSON.stringify({
   status: 'ready',
   releaseQualified: releaseQualification.releaseQualified,
   coreAgentAbi,
+  firstUse,
+  contentPackages: contentPackages.map(({ name, version }) => ({ name, version })),
   packageMode: releaseQualification.releaseQualified ? 'marketplace-release' : 'development-smoke',
   output: OUT,
   bytes: bytes.length,
@@ -103,7 +115,7 @@ console.log(JSON.stringify({
 
 async function packageRuntimeFiles(root) {
   const useWindowsShell = process.platform === 'win32';
-  const packed = await run('npm', ['pack', '--dry-run', '--json', root], {
+  const packed = await run('npm', ['pack', '--dry-run', '--json', '--ignore-scripts', '--offline', root], {
     cwd: ROOT,
     maxBuffer: 16 * 1024 * 1024,
     windowsHide: true,

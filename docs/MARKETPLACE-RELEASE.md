@@ -4,16 +4,26 @@ This document describes the release boundary for `tiinex-vscode`. It does not co
 
 ## Local release gate
 
-From a clean checkout:
+First resolve the first-party Native content dependency from the actual npm registry if it has not yet been locked in this checkout. The command records the registry-resolved exact version and integrity in both package files. Review and commit that dependency delta together with the release revision; never substitute a locally packed development package for the published dependency.
+
+```bash
+npm run release:dependencies
+```
+
+This is a release-preparation step, not a command to repeat on every build. The current Core pin must be retained unless a verified compatibility issue requires an explicitly reviewed change. An unavailable or incompatible Native publication blocks release.
+
+From the resulting clean checkout with Node.js 22.14+ and the qualified Core/Native/Docs/Interop development fixtures required by the existing integration tests:
 
 ```bash
 npm ci
 npm run release:check
 ```
 
-`release:check` is the repository contract for compilation, tests, package integration, VSIX qualification, and static Marketplace metadata checks.
+`release:check` runs the static metadata/lock audit, the existing validation suite, and finally `vsix:release` against the actual installed published Core. Fixture-based tests do not establish registry-package compatibility.
 
-The package manifest also exposes `vscode:prepublish` so an official `vsce package` / `vsce publish` run rebuilds the extension and reruns the static release audit before packaging.
+`vsix:release` now also exercises a truly isolated extracted-package first-use: Core binding, read-only agent ABI, initialization of a disposable local Workspace, pointerless manufacture, reorientation from the generated carrier's own bootstrap, and byte-identical recovery of the original work file and Workspace record. There are no sibling-source or test-content environment overrides in this probe. It does not replace the human installed VS Code acceptance.
+
+The package manifest also exposes `vscode:prepublish` so an official `vsce package` / `vsce publish` run runs the static audit and the strict release build before official packaging. Do not bypass this hook.
 
 ## Release candidate rules
 
@@ -24,10 +34,17 @@ A Marketplace candidate must:
 3. Pass `npm run release:check` from a clean dependency install.
    The gate includes `test:authoring-boundaries` (separate Evidence Material entries, transition source snapshot, Core-backed asset/lineage integration).
 4. Before packaging, confirm the **resolved published** `@tiinex/core` executable supports `inspect-agent-capabilities` and the packaged tool/skill contribution paths exist. A local sibling Core source that supports the operation does not prove the installed npm dependency does. Run the explicit local `npm run test:transition-roundtrip` with qualified Core/Native/Docs fixture roots; this is not a substitute for Windows UI acceptance.
-5. Package with the official VS Code Extension Manager (`@vscode/vsce`) in the release workflow.
+5. Package with the official VS Code Extension Manager (`@vscode/vsce`) in the release workflow. The public repository uses `master`; use `vsce package --githubBranch master` (or the exact release ref as the content/image base), not the implicit `main` branch. The generated internal `dist/*.vsix` is excluded from official package contents. `package-lock.json` must be explicitly re-included in `.vscodeignore` because vsce otherwise excludes it and the extension's runtime binding requires it. After official packaging, verify the **actual official output** against the strict internal archive produced by prepublish, including the exact runtime, content packages, lockfile, compiled files, skill and media bytes:
+
+   ```bash
+   npx @vscode/vsce package --githubBranch master --out ../tiinex-marketplace-0.1.7.vsix
+   npm run marketplace:verify -- ../tiinex-marketplace-0.1.7.vsix
+   ```
+
+   Replace `0.1.7` with the reviewed release version if it changes. The verifier also repeats the isolated first-use probe against the official archive. A passing internal VSIX alone is not the final artifact gate.
 6. Publish the same qualified revision; do not rebuild from a different branch or working tree after qualification.
 7. Preserve `@tiinex/core` as the semantic authority. Marketplace packaging must not introduce VS Code-only copies of Core qualification, allocation, route, participant, or render semantics.
-8. Keep extension `src`, tests, `.topics`, local development state, and `dist-audit` out of the shipped Marketplace payload. Bundled `@tiinex/core` runtime files must match Core's own npm package file projection exactly.
+8. Keep extension `src`, tests, `.topics`, local development state, and `dist-audit` out of the shipped Marketplace payload. Bundled `@tiinex/core` runtime files must match Core's own npm package file projection exactly. The release composition must include the exact published first-party Native content dependency; the internal packer carries explicitly declared, dependency-free content packages using their own npm pack projections. An unreviewed transitive production dependency is not silently discarded.
 
 ## Automated publishing identity
 
@@ -48,22 +65,26 @@ npm ci
         ↓
 npm run release:check
         ↓
-official vsce package
+official vsce package --githubBranch master
+        ↓
+npm run marketplace:verify -- <official VSIX>
         ↓
 record VSIX SHA-256 + manifest/version
         ↓
 Entra/workload identity
         ↓
-official vsce publish
+official vsce publish --oidc --packagePath <qualified VSIX>
         ↓
 verify Marketplace version
 ```
+
+For GitHub Actions, configure the publisher's Trusted Publishing policy for the exact repository, workflow and (if used) environment, and grant the publish job `contents: read` and `id-token: write`. A first manual upload of the **verified official VSIX** through Marketplace publisher management is also possible; no credential is stored in the repository. Do not publish the internal smoke or strict comparison archive.
 
 The publish job should be protected by the repository's release environment / approval policy rather than by an interactive local secret.
 
 ## Marketplace presentation
 
-The Marketplace page is driven from the root `README.md`. The manifest carries:
+The Marketplace page is driven from the root `README.md`. It is user-facing English with a real development capture at `media/operator-workflow.png`, first-run and receive walkthroughs, safety boundaries, and explicit MVP limitations. Review the capture for disclosure before publication. The manifest carries:
 
 - Tiinex publisher identity (`tiinex`).
 - repository, homepage, issue tracker, searchable keywords, category, and Free pricing.
@@ -83,6 +104,6 @@ The extracted VSIX integration test must run the bundled Core's `inspect-agent-c
 
 ## Final human gate (not a debugging session)
 
-Before the candidate is handed to Sigma, preserve clean install/TypeScript/VSIX receipts, Core/Native test receipts, bootstrap cold-grounding and the exact package fingerprint. Run automated positive and negative transaction tests on disposable Workspaces. A single bounded Sigma Handoff should contain the final user acceptance steps and explicit PASS/BLOCK conditions; it must not require debugging or reconstructing hidden conversation history.
+Before the candidate is handed to Sigma, preserve clean install/TypeScript/VSIX receipts, Core/Native test receipts, bootstrap cold-grounding and the exact package fingerprint. In an isolated installed extension, without sibling checkouts, development links or content environment overrides, initialize a new local folder and pack a small pointerless Workspace carrier, then independently orient the actual result. The public runtime must contain or explicitly resolve its necessary qualified schema content; a missing content source is a first-use release blocker, not a reason to waive the gate. Run automated positive and negative transaction tests on disposable Workspaces. A single bounded Sigma Handoff should contain the final user acceptance steps and explicit PASS/BLOCK conditions; it must not require debugging or reconstructing hidden conversation history.
 
 The explicit `scripts/package-vsix.mjs` packer must include all declared skill files (and their local supporting files), not merely the contribution metadata in `package.json`. Check the generated archive entry `extension/skills/tiinex-discovery/SKILL.md`. A no-typecheck/transpile smoke VSIX is not sufficient for publish readiness.

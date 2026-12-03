@@ -1,7 +1,7 @@
 {
   "name": "tiinex-vscode",
   "displayName": "Tiinex",
-  "description": "Native Tiinex workflows for qualified Handoffs, Workspace carriers, Incoming/Outgoing review, Transport, and Git in VS Code.",
+  "description": "Keep project work and AI-assisted sessions connected with portable Workspaces, reviewable Handoffs and explicit Git workflows.",
   "version": "0.1.7",
   "publisher": "tiinex",
   "license": "Apache-2.0",
@@ -1154,16 +1154,18 @@
     "test:package": "npm run build && node test/package-integration.mjs",
     "test:local-core": "node scripts/test-local-core.mjs",
     "test:extension-host": "node scripts/test-extension-host.mjs",
-    "release:check": "npm run validate && npm run release:audit",
+    "release:check": "npm run release:audit && npm run validate && npm run vsix:release",
     "release:audit": "node scripts/release-check.mjs",
-    "vscode:prepublish": "npm run build && npm run release:audit",
+    "release:dependencies": "npm install --save-exact @tiinex/native@latest --ignore-scripts --no-audit --no-fund",
+    "marketplace:verify": "node scripts/verify-marketplace-vsix.mjs",
+    "vscode:prepublish": "npm run release:audit && npm run vsix:release",
     "test:authoring-boundaries": "node test/authoringBoundaries.regression.cjs && node test/webviewSourceContext.regression.cjs && node test/nativeAgentDiscovery.regression.cjs && node test/nativeAgentRoleSync.regression.cjs && node test/skillPackaging.regression.mjs && node scripts/run-host-boundaries.mjs && node test/vsixReleaseBoundary.regression.mjs",
     "test:transition-roundtrip": "node test/transitionRoundtrip.integration.mjs",
     "vsix:release": "npm run build && node scripts/package-vsix-release.mjs",
     "test:packed-core-integration": "node scripts/test-packed-core-integration.mjs"
   },
   "dependencies": {
-    "@tiinex/core": "^0.45.0"
+    "@tiinex/core": "0.45.0"
   },
   "devDependencies": {
     "@types/node": "22.10.2",
@@ -1182,7 +1184,9 @@
     "lineage",
     "transport",
     "git",
-    "workflow"
+    "workflow",
+    "ai",
+    "copilot"
   ],
   "homepage": "https://github.com/Tiinex/extension-vscode",
   "bugs": {

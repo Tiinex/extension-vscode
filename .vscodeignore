@@ -14,3 +14,13 @@ tools/**
 docs/KODAX-CARRIER-MAJOR-002-STATUS.md
 docs/PACK-DOGFOOD.md
 docs/SIGMA-WINDOWS-DOGFOOD.md
+dist/*.vsix
+
+# vsce defaults to ignoring the lockfile; the installed runtime needs it.
+!package-lock.json
+*.zip
+*.log
+.old/**
+.site-publish/**
+last-message-to-user-from-other-llm.md
+test-environment-full-conversation.md

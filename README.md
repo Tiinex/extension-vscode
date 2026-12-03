@@ -1,231 +1,161 @@
-# Tiinex for VS Code
+# Tiinex for Visual Studio Code
 
-Tiinex brings qualified Handoff and Workspace workflows into native VS Code UI.
+**Keep your work, not just your chat.**
 
-Use it to discover Tiinex carriers, review Incoming work, author and package Outgoing Handoffs, prepare exact Transport instructions, and keep Git operations explicit — while shared `@tiinex/core` remains the authority for Tiinex semantics, qualification, allocation, and carrier manufacture.
+Tiinex is a free, open-source extension for preserving project context, reviewing incoming work and continuing across human and AI-assisted development sessions. It gives you a native VS Code interface for packaging the files, decisions and work context that another session needs — without making your project depend on a particular AI chat history.
+
+Use Tiinex to move between sessions, hand work to a collaborator, or review changes before integrating them into your local project. You remain in control of what is shared and what is applied.
+
+[Getting started](#quick-start) · [Features](#features) · [Requirements](#requirements) · [Known limitations](#known-limitations) · [Support](#support-and-contributing)
+
+## Why Tiinex?
+
+When a conversation ends, the next assistant or teammate often has to reconstruct the same decisions, files and previous work. Tiinex helps you preserve that context as inspectable, portable files instead.
+
+- **Continue work across sessions:** carry selected Workspaces and relevant records in a portable `.handoff-package.zip` file.
+- **Review before applying:** inspect an Incoming package, compare it with local files, and decide how to integrate it.
+- **Share a clear next step:** prepare a Handoff for a specific recipient, or start a new session with a guided Entry and the corresponding instructions.
+- **Keep your own files and repositories:** use ordinary local folders and optional Git workflows; Tiinex does not require a hosted Tiinex account.
+
+## Features
+
+Open the **Tiinex** icon in the Activity Bar to access four views. Discovery, Incoming and Outgoing support native display options, including Logical vs Files and Leaves vs Full Lineage.
+
+| View | What you can do |
+| --- | --- |
+| **Discovery** | Browse Handoff packages in a folder without applying their contents. |
+| **Incoming** | Inspect Workspaces, artifacts and Handoffs; compare incoming and local files; review Merge or Replace. Exact local matches are identified before mutation. |
+| **Outgoing** | Select the Workspaces to carry, review Handoffs and package the intended material. |
+| **Transport** | Reveal an existing package and prepare the instructions for the next session or recipient. |
+
+![Tiinex Activity Bar showing Discovery, Incoming, Outgoing and Transport in a development example](media/operator-workflow.png)
+
+*Example of the four Tiinex views working together. Package names and Workspace contents depend on your project.*
+
+Additional features include:
+
+- **Markdown authoring and validation:** create Tiinex records through schema-aware forms, preview changes and inspect validation findings in VS Code.
+- **Guided Entry and Guided Handoff:** select an available method for entering a new session, or follow an existing Handoff route. Optional environment and role selections are qualified by Tiinex Tooling.
+- **Git integration:** stage and review changes, prepare commit messages, and commit or push through explicit safety checks and the configured Git policy.
+- **AI-assisted discovery:** compatible VS Code chat agents can use the read-only `inspectTiinexCapabilities` tool to discover supported Tiinex operations. It does not grant authority to execute those operations.
+
+## Requirements
+
+- **Desktop Visual Studio Code 1.95.0 or newer.** Windows is the primary tested host. Use a current VS Code release for optional chat-agent features, which depend on the chat host's support for tools and skills.
+- **Node.js 22.14 or newer**, installed and available on `PATH`. Restart VS Code after installing Node.js. The `tiinex.nodePath` setting is available for tooling paths that honor an explicit executable override.
+- A **trusted local folder** or multi-root Workspace. Browser-only and virtual Workspaces are not supported.
+- **Git** is needed for Git operations, not for ordinary local-folder continuity.
+- The Marketplace release is qualified with first-party Native schema content for ordinary local-folder initialization; a separate Tiinex source checkout is not part of that workflow. Additional historical schemas or guided methods may need compatible content from an open content Workspace or carrier. Missing material is reported rather than guessed.
+
+A separate AI subscription is not needed to browse packages or author local records. If you choose to use an external AI service, its own capabilities, limits and terms apply.
 
 ## Install
 
-After Marketplace publication:
-
-1. Open **Extensions** in VS Code.
+1. Open **Extensions** in VS Code (`Ctrl+Shift+X` on Windows/Linux or `Cmd+Shift+X` on macOS).
 2. Search for **Tiinex**.
-3. Install the extension published by **tiinex**.
-4. Open the **Tiinex** Activity Bar icon.
+3. Install the extension published by **tiinex** (extension ID `tiinex.tiinex-vscode`).
+4. Open a trusted local folder and select the Tiinex Activity Bar icon.
 
-For prerelease/local acceptance, install the qualified VSIX produced by the repository release gate instead of an arbitrary development build.
+If you are evaluating a local release candidate rather than a Marketplace version, use **Extensions: Install from VSIX…** in the Command Palette and select the supplied, verified VSIX.
 
-## What you get
+## Quick start
 
-The **Tiinex** Activity Bar contains four operator views:
+### Start with your own project
 
-- **Discovery** — browse `.handoff-package.zip` carriers from a folder without receiving or mutating them.
-- **Incoming** — inspect qualified carrier contents, compare carried Workspaces with open local Workspaces, and explicitly Merge or Replace.
-- **Outgoing** — author Handoffs, select Workspace sources, choose optional participant Roles, preview exact carrier material, and Pack.
-- **Transport** — keep already-manufactured carriers ready for reveal/copy and copy the exact per-route handoff text.
+1. Open your project folder in VS Code. For a first experiment, use a small disposable folder with a Markdown file rather than an important repository.
+2. In Explorer, right-click the folder and choose **Tiinex → Initialize Workspace**. Tiinex creates a Workspace record under `.topics/.workspaces/` when the required schema material qualifies. Existing qualified Workspaces do not need to be initialized again.
+3. Keep working with your ordinary files. To preserve a decision, plan or other structured context, right-click the folder (or an existing `.trace.md` record) and choose **Tiinex → New Artifact**. Select the appropriate available schema and review the form before creating the record.
+4. In the Tiinex Activity Bar, choose **New Outgoing** using the `+` control in Outgoing. For an independent first package, choose the blank/new-root option rather than an unrelated Incoming parent. Select the Workspace and review the material that will be carried.
+5. Choose **Pack** on the Outgoing package and select an output folder if asked. A Workspace carrier can be made without creating a formal Handoff.
+6. In **Transport**, choose the resulting package and **Guided Entry**. Select an available entry method appropriate for the next session, and optional target environment or roles only when relevant. Tiinex prepares the exact package instructions.
 
-A typical flow is:
+For an AI-assisted continuation, attach the actual ZIP in the chosen chat service and paste the prepared instructions. A recipient needs access to a compatible file/tool execution environment to follow a portable bootstrap. Keep the original ZIP until you have verified the next result.
+
+If initialization reports missing content or an unqualified schema, see [Troubleshooting](#troubleshooting); do not manually fabricate the Workspace record to bypass the finding.
+
+### Receive work from another session
+
+1. Save the received `.handoff-package.zip` locally. In **Discovery**, select its containing folder, or run **Tiinex: Open Handoff Package as Incoming** in the Command Palette.
+2. Set the package as Incoming if you opened it through Discovery. Expand it to inspect Workspaces, files, lineage and available Handoffs. Opening it does not apply its contents.
+3. Compare it with the intended local Workspace. If you only need to read the work, stop here.
+4. To integrate changes, choose **Merge / Replace Incoming** on the relevant Incoming item, review the plan and select the intended operation. Merge and Replace are different operations; use a disposable copy if you are unfamiliar with the consequences.
+5. To continue the same carrier lineage, create a New Outgoing package with the intended Incoming parent, choose the relevant Workspaces and Pack. Use **Guided Handoff** for an existing formal route, or **Guided Entry** for an independent session entry.
+
+A typical receive-and-return workflow is:
 
 ```text
 Discovery → Incoming → Outgoing → Pack → Transport
 ```
 
-Tiinex is deliberately fail-closed: if shared Core cannot qualify an operation, the extension shows the blocker instead of inventing a VS Code-side fallback.
+### A few Tiinex terms
 
-## Quick start
-
-### Requirements
-
-- VS Code **1.95.0 or newer**.
-- Node.js **22.14 or newer** available to Tiinex Tooling. Set `tiinex.nodePath` if the intended Node executable is not on `PATH`.
-- A Tiinex Workspace when you want authoring, validation, or qualified Handoff flows.
-
-### First run
-
-1. Open the **Tiinex** icon in the Activity Bar.
-2. In **Discovery**, choose a folder containing `.handoff-package.zip` files, or open a package directly as Incoming.
-3. Expand **Incoming** to inspect Workspaces, Files, Lineage, and qualified Handoffs.
-4. Use **Outgoing → New** when you want to create a new carrier.
-5. Select the Workspaces to carry, author or attach Handoffs, then choose **Pack**.
-6. Open **Transport** to reveal the finished package or copy the exact handoff text for a selected route.
-
-## Handoff authoring
-
-Handoff authoring keeps human-facing identity separate from carrier allocation:
-
-- **Title** becomes the Handoff's rendered heading and summary.
-- **Slug** is an optional path-planning hint. When blank, Tiinex derives the path label from the selected **From → To** Roles and lets Core perform slugification/allocation.
-- **From** and **To** are selected from Core-projected Role endpoints in qualified open Workspaces.
-- After Attach, a native multi-select lets you choose **0..n additional participant Roles**. Those selections are operator input; Core requalifies the final semantic participant set.
-
-The extension does not treat its Role inventory as participant authority.
-
-## Tree display modes
-
-Discovery, Incoming, and Outgoing support native display options.
-
-### Logical vs Files
-
-- **Logical** emphasizes Workspaces and Tiinex artifacts.
-- **Files** shows the physical carrier/file projection.
-
-### Leaves vs Full Lineage
-
-- **Leaves** shows only artifacts that are not parents of another visible artifact in the same lineage.
-- **Full Lineage** shows those leaves plus their visible ancestors.
-
-Lineage mode changes **artifact membership only**. It does not change whether pointer targets, Handoff provenance, or other row details are expandable.
-
-### Delta vs All
-
-Discovery and Incoming can compare carried Workspaces with qualified local Workspaces. Exact matches are shown as such; changed Workspaces expose bounded `+added ~changed -removed` summaries.
-
-## Files and artifact authoring (prerelease)
-
-Use the Explorer context menu on a local Workspace file:
-
-| Action | What happens |
+| Term | Meaning |
 | --- | --- |
-| **Tiinex: New Artifact** on `.trace.md` | Opens a Core-qualified continuation using that file as Parent. An unqualified Parent is blocked and explained; it is not silently repaired. |
-| **Attach to Form** on an ordinary file | Adds a separate editable Material entry when the chosen Core schema supports repeating material. Material Kind and entry name are **filename-based suggestions**, not verified facts. |
-| **Tiinex: Move/Rebase File or Artifact** | For `.trace.md`, choose **Select scope + artifact anchor**, one of Alone / Alone + Assets / Self + Leaves / Branch / Tree, then Same / Append / Prepend and (when relevant) a Parent policy. Core alone decides if the selected graph and numeric anchor are executable. Legacy Move/Prepend/Normalize and ordinary PNG relocation remain separate existing options. |
-| **Save as Transition…** | Opens a separate Definition form. The unfinished source form remains open, and its values are available for explicit copying into compatible fields. No Evidence is created or semantic role guessed. |
+| **Workspace** | An explicitly identified working source, such as a local folder or repository. |
+| **Artifact** | A structured Markdown record such as a Topic, Task, Evidence or Handoff. |
+| **Carrier** | A package of selected Workspace material and the instructions or references required to interpret it. |
+| **Handoff** | An explicit transfer of bounded work or context. Not every carrier has a Handoff. |
+| **Entry / Target** | How a session should begin, and optionally the environment in which it operates. |
 
-**Scope limits:** Prepend/Append now expose **New Parent** and **Keep Parent** as separate Core-qualified operations. Keep Parent changes only numerical position and rewrites references while preserving the exact semantic Parent identity and digest; New Parent explicitly changes the graph. Both are confined to safe, same-directory target anchors and cannot silently renumber unrelated siblings. Cross-Workspace now supports only the strictly qualified `Alone + Same + Keep Parent` standalone case; all cross-Workspace Parent/asset/reader cases remain blocked. Scope selections with assets now call the Core-owned supported-local Workspace inspector, which emits a snapshot-bound reference-closure receipt. Unrewritable Markdown/JS/HTML/CSS links block before Apply; cross-Workspace/Git and unsupported dynamic references remain unqualified. The portable Core CLI supports qualified Keep Parent + PNG with exact source fingerprints and verified complete reference coverage. Build and installed Windows UI remain separate gates.
+Qualification checks whether the declared material and supported operation satisfy Tiinex's technical contracts. It does not mean every decision is correct or that an AI assistant has understood the project.
 
-**File moves:** choosing **Yes — move when this artifact is created** marks an attachment **PENDING**. Preview does not move files; Create uses the Core combined transaction. Cancel, missing approval, source drift and unsafe paths must leave the original files untouched.
+## Review, privacy and safety
 
-**Before Marketplace release:** automated Core and host source checks are not a substitute for installed Windows / VSIX acceptance. Avoid exercising an unverified Move/Rebase on valuable artifacts; use disposable sample Workspaces until the release gate is complete.
+- Browsing is read-only. Merge and Replace require explicit selection and a qualified plan. Exact matches need no landing; unresolved conflicting paths are surfaced rather than silently treated as accepted changes.
+- Pack does not silently overwrite a different package at the same canonical destination. Check the actual selected Workspaces and files before sharing a carrier; a ZIP is not a guarantee of complete recovery.
+- Git staging after landing is configurable. The default post-stage policy is **Ask**; automatic commit/push modes are available only when selected and subject to the existing Git safety checks.
+- Tiinex works with local files and the selected Core runtime. Source resolution and configured Git operations may access external systems, including GitHub. Transport prepares files and text; it does not upload to or control consumer chat websites for you.
+- Inspect packages for secrets, private files and personal data before sharing. Only open trusted material, and review the privacy terms of any external recipient or AI service.
 
-## Native Copilot discovery (prerelease)
+## Useful settings
 
-The read-only `inspectTiinexCapabilities` tool queries the **installed/qualified Core** operation catalog. The packaged `tiinex-discovery` skill explains how to use discovery without treating a catalog entry as executable authority.
-
-- The tool lists Core operation intents, safety classes and contract identifiers. It **cannot execute** Move/Rebase, mutation, Handoff transport or Role assignment.
-- **Role → agent preview:** run **Tiinex: Preview Role as Agent** and select a qualified Role file from an open Workspace. Core produces an exact preview and only writes `.github/agents/tiinex-<role>.agent.md` after explicit Apply. Unknown frontmatter and human notes survive unchanged; edited generated content or unqualified tool/permission frontmatter is blocked. No Role holder assignment or tool grant follows.
-- Local test: Core `inspect-agent-capabilities --query lineage`; host `node test/nativeAgentDiscovery.regression.cjs`. The latter requires the project's normal TypeScript dev dependency.
-- Marketplace publishing requires the exact installed/published `@tiinex/core` to support agent discovery and Role sync. VSIX packaging now includes declared `skills/` content, checked with `test/skillPackaging.regression.mjs`; this is source/packaging evidence, not proof of a typechecked Windows VSIX.
-
-## Incoming safety model
-
-Incoming never implies acceptance.
-
-- Browsing a package is read-only.
-- Merge/Replace is explicit and plan-first.
-- Exact local matches are identified before mutation.
-- Git-native merge is used only when the required commit/common-base proof exists.
-- File-safe merge preserves local-only paths and surfaces same-path conflicts instead of silently replacing them.
-- Replace stays a separate explicit operation.
-- Hidden or ambiguous repository targets fail closed.
-
-## Outgoing and Transport
-
-Outgoing is a carrier plan, not a shadow copy of your repositories.
-
-- Workspace source choice remains explicit.
-- Core owns Handoff package filename/allocation and physical pointer material.
-- The **Files** projection is based on Core's exact carrier preview when one is available.
-- Pack never silently overwrites a different carrier at the same canonical destination.
-- A successfully manufactured carrier is qualified for **Transport** through Core's exact route identity.
-
-Transport does not rewrite or repack carriers. It prepares the already-qualified package and exact route text for the operator.
-
-### Manual target transport boundary
-
-Tiinex's Transport feature prepares an unchanged carrier and exact qualified route text. It does **not** programmatically upload/download files through a consumer chat website, scrape conversations, bypass provider limits, or operate the remote chat on the user's behalf. The operator completes transport using the chosen provider's normal interface. Target-specific terms, privacy guidance and instructions are owned by the qualified target/interop Workspace rather than copied into this generic VS Code host.
-
-Before sending company or confidential data, obtain organization approval for the chosen target and settings. Provider data-use terms and optional feedback controls can differ; review current terms and avoid optional feedback during sensitive work unless its implications are understood. An operator-only preview is separate from recipient grounding and must not silently append advice to Core's exact clipboard text.
-
-## Git integration
-
-Tiinex includes explicit Git helpers for reviewed Tiinex changes. Automatic Commit + Push paths are fail-closed around branch/upstream and staged-state checks; unrelated commits are never silently pushed as part of a Tiinex operation.
-
-Git commands use your configured repositories and remotes. Tiinex does not require a Tiinex-hosted cloud service.
-
-## Settings
+Search for **Tiinex** in VS Code Settings.
 
 | Setting | Default | Purpose |
 | --- | --- | --- |
-| `tiinex.discovery.folder` | empty | Folder scanned by Discovery for `.handoff-package.zip` carriers. |
-| `tiinex.discovery.autoRefresh` | `false` | Refresh Discovery when packages change. |
-| `tiinex.discovery.latestToIncoming` | `false` | Qualify and open the newest discovered carrier as Incoming. |
-| `tiinex.incoming.autoShowPartyHandoff` | `ask` | Preview/reveal qualified Incoming Handoffs addressed to the Core-projected recipient scope of `tiinex.operator.party`. |
-| `tiinex.operator.party` | empty | Host-local Operator Party preference. Use **Pick Operator Party**; canonical values are Workspace-qualified artifact references, `unknown::<name>` is a named unknown Party, and empty means None. It grants no Party/Role authority. |
-| `tiinex.outgoing.folder` | empty | Destination folder for Pack. |
-| `tiinex.nodePath` | empty | Optional Node executable override for Tiinex Tooling. |
-| `tiinex.landing.stage` | `yes` | Stage safe landed changes after successful explicit Incoming merge. |
-| `tiinex.git.postStagePolicy` | `ask` | Post-stage Git policy over a stable staged Tiinex selection. |
+| `tiinex.discovery.folder` | Empty | Folder containing carriers to browse. |
+| `tiinex.discovery.autoRefresh` | `false` | Refresh the discovery list when files change. |
+| `tiinex.outgoing.folder` | Empty | Destination for newly packed carriers. |
+| `tiinex.nodePath` | Empty | Optional Node executable override. |
+| `tiinex.landing.stage` | `yes` | Stage safe changes after successful explicit landing. |
+| `tiinex.git.postStagePolicy` | `ask` | Choose whether staged Tiinex changes should prompt, remain staged, commit or commit and push. |
 
-All settings are also available through the normal VS Code Settings UI.
+For a cautious first evaluation, set `tiinex.landing.stage` to `no` and `tiinex.git.postStagePolicy` to `do-nothing`.
 
-## Useful commands
+## Known limitations
 
-Open the Command Palette and search for **Tiinex**. Common commands include:
+Tiinex is an early MVP. The extension supports explicit operator workflows, but reliable autonomous AI grounding and seamless continuity across every chat provider are still being developed and tested.
 
-- `Tiinex: Open Handoff Package as Incoming`
-- `Tiinex: New Outgoing Handoff`
-- `Tiinex: Package Outgoing`
-- `Tiinex: Refresh Validation`
-- `Tiinex: Commit Repository…`
-- `Tiinex: Stage, Review, Commit & Push Repositories`
+- A valid package does not prove that the receiving model understood the context, acted correctly or delivered the expected files. Confirm the result and retain your previous checkpoint.
+- Some advanced authoring, historical schema and cross-Workspace Move/Rebase cases are intentionally limited to qualified scenarios. Review blockers; do not force unsupported operations on valuable files.
+- Guided methods and agent capabilities depend on the actual available content and runtime. Optional agent discovery is read-only, not an autonomous execution engine.
+- Windows is the primary qualification lane. Other desktop environments and newer VS Code chat features need their own compatibility verification.
 
-Most everyday carrier work is easier from the Tiinex Activity Bar because row actions remain scoped to the object they affect.
+## Troubleshooting
 
-## About grounding state
-
-Core can project internal readiness states for an Incoming Handoff. These are useful to the host, but ordinary users should not need to interpret labels such as `grounded-to-act` to use Tiinex correctly. The extension is expected to turn state into concrete available actions rather than make Core vocabulary a user prerequisite.
-
-## Privacy and network behavior
-
-Tiinex primarily operates on local Workspaces, local carrier files, and the configured `@tiinex/core` runtime. Network activity occurs only when an explicit operation uses an external system already configured by the user, such as a Git push to a repository remote.
-
-## Current platform scope
-
-The extension is a desktop/workspace extension. The real-host qualification lane is Windows + VS Code, while the implementation uses portable VS Code APIs where practical. It is not currently published as a browser/web extension.
+| Problem | What to try |
+| --- | --- |
+| No Tiinex view or commands | Open a local trusted folder, confirm the extension is enabled, and reload the window. |
+| Node or Tooling not found | Run `node --version` in the VS Code terminal; install a supported version, restart VS Code and check Node on `PATH`. |
+| Initialization or authoring is blocked | Read the exact finding; confirm the selected Workspace and required qualified Tiinex content are available. See the operator reference before attempting a repair. |
+| A package is missing from Discovery | Select its containing folder, confirm its `.handoff-package.zip` filename and refresh Discovery. |
+| Incoming comparison or Pack is blocked | Review the displayed finding, verify source selection and check that the source has not changed since review. Never replace a different carrier just to bypass a collision. |
+| The next chat cannot use the ZIP | Confirm the exact downloaded file and prepared instructions, and check that the recipient supports the required tools. Preserve the previous package. |
 
 ## Documentation
 
-- [Detailed operator and implementation reference](docs/OPERATOR-REFERENCE.md)
-- [Repeatable Marketplace/demo capture runbook](docs/GIF-CAPTURE.md)
-- [Marketplace release contract](docs/MARKETPLACE-RELEASE.md)
+- [Operator reference](docs/OPERATOR-REFERENCE.md) — detailed workflows, authoring, validation, Git and safety boundaries.
+- [Tiinex documentation](https://github.com/Tiinex/docs) — shared artifact and continuity concepts.
+- [Core tooling](https://github.com/Tiinex/core) — the host-neutral implementation used by the extension.
+- [Release process](docs/MARKETPLACE-RELEASE.md) and [demo capture guide](docs/GIF-CAPTURE.md) — maintainer documentation.
+- [Changelog](CHANGELOG.md) — changes between extension versions.
 
-## Contributing and local development
+## Support and contributing
 
-Install dependencies and run the full qualification lane:
+Report issues or request improvements at the [Tiinex VS Code issue tracker](https://github.com/Tiinex/extension-vscode/issues). Include your VS Code version, OS, extension version, steps to reproduce and the visible finding. See [SUPPORT.md](SUPPORT.md) before sharing any package or private material.
 
-```bash
-npm ci
-npm run validate
-```
+Tiinex is open source and welcomes feedback and contributions. See the [extension repository](https://github.com/Tiinex/extension-vscode) and [Tiinex organization](https://github.com/Tiinex) for the source and related projects.
 
-For the linked Windows main-host development loop, see the detailed operator/reference document above.
+For maintainers, build and qualify from the required clean dependency composition (`npm ci`, then `npm run release:check`); the release process linked above distinguishes development smoke artifacts from Marketplace candidates.
 
-Before a Marketplace release, run:
-
-```bash
-npm run release:check
-```
-
-That gate is intended to become the local contract consumed by the automated Marketplace release workflow.
-
-## License
-
-Apache License 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
-
-## Support and issues
-
-Report reproducible extension issues at the [Tiinex VS Code issue tracker](https://github.com/Tiinex/extension-vscode/issues). See [SUPPORT.md](SUPPORT.md) for the information that helps us reproduce a problem without exposing private Handoff or Workspace material.
-
-**Sandboxed LLM cross-Workspace recovery:** Core now exposes read-only Git-source candidate inspection and connector-aware immutable publication qualification. A missing local `.git` should prompt alternative repository-read tool discovery (e.g., GitHub `fetch_file` or `fetch` through the host), not a guessed blob URL. Neither result unlocks cross-Workspace Apply until incoming/outgoing references across both Workspaces and the transaction are qualified. See the Core CLI `inspect-cross-workspace-git-source` and `qualify-cross-workspace-publication` commands; no VS Code-only Git engine is added.
-
-**Cross-Workspace target anchor:** the scoped Move/Rebase picker accepts an anchor from a *different explicitly qualified local Workspace*. The Core-owned `inspectPortableCrossWorkspaceStandaloneTransfer` can return a reviewable executable plan only for one verified **parentless, descendantless, reference-free artifact**, with scope `Alone`, placement `Same` and `Keep Parent`. The user must explicitly confirm; Core locks BOTH Workspaces, journals both sides, checks SHA-256/C14n-v2 and can recover from partial writes. All other Cross-Workspace cases stay read-only via `inspectPortableCrossWorkspaceContinuity`, which reports incoming readers, retained Parents and potential GitHub read-only connector recovery. This is a bounded source/host capability, not installed Windows VSIX acceptance or full Cross-Workspace Move/Rebase.
-
-**Cross-Workspace asset subset:** selecting **Alone + Assets → Same → Keep Parent** for a standalone Parentless Tiinex artifact can now preview/apply an explicitly qualified Core two-root plan including up to 16 exact-dimension opaque assets. The selection, source/target snapshots, atomic journal and crash recovery belong to Core; other cross-Workspace combinations continue to show read-only BLOCK and Git publication evidence guidance.
-
-**Save as Transition defaults:** the second form is now prefilled with Core-model-compatible manual-only identity, boundaries, role=none, lifecycle=none, parent-effect=none and relation=none. Original source form values are still visible for explicit source-value → destination-field mapping. Purpose is **not** inferred from an Evidence claim, nor is execution or ownership authorized. This reduces repeated typing but is not a one-click executable Transition or automatic form-value translator.
-
-**Historical Evidence:** `inspect-historical-schema-source` in Core can compare pinned historical `Current Schema` material through a read-only GitHub repository-read host receipt. Because old and current Evidence schema versions can differ, this diagnosis does not automatically rewrite/requalify historical Evidence-as-Parent. Never convert archived version-bearing references to a bare ID without explicit semantic qualification.
-
-**Historical Evidence parent:** portable Core can accept an *exact accepted immutable read-only provider receipt* showing the original `Current Schema` is byte-identical to today's qualified compilation, then use the unchanged historical Evidence bytes as a Parent. The standalone Core CLI commands `inspect-historical-schema-source` and `qualify-historical-evidence-parent` expose this as a sandbox/connector-friendly recovery path. A genuinely different historical schema version remains blocked until qualified historical validation or an explicitly approved migration is designed. This CLI-level capability is **not yet automatically connected** to the VS Code Parent picker. The new Save as Transition form retains manual-only defaults, read-only original field context, and an explicit Copy-to-field control; it cannot invent Purpose, Role or Effect.
-
-**Merged Anchor checkpoint:** the original Cross-Workspace artifact+asset bundle remains intact, and the scoped Explorer action additionally supports Core-qualified `Self + Leaves → Same → Keep Parent` for a *fully closed semantic Parent subtree* with numeric-transposed descendants and owned assets. The host only shows Core's exact preview and explicit approval; it has no separate Parent or journal engine. A real installed-Core host test builds a three-generation `tiinex.topic.v1` graph, moves it across two local Workspaces and checks Parent integrity. All external-Parent, incoming-link and uninspected third-Workspace cases stay **BLOCKED**. The Evidence/Transition branch also adds **read-only pinned historical schema parent qualification** and conservative, manual-only Save as Transition defaults with source-field copy choices; no historical-distinct schema migration or automatic execution authority is inferred. These are source/host qualifications, not installed Windows Sigma acceptance.
+Licensed under the [Apache License 2.0](LICENSE). See [NOTICE](NOTICE).
