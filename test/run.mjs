@@ -50,6 +50,9 @@ import { bootstrapOnlyCarrierKind, nextBootstrapReplacementFilename, nextEmptyHa
 import { compareIncomingWorkspaceToLocal, createArtifactDraft, inspectArtifactCreationContract, manufactureHandoffPackage, manufactureHandoffPackageDetailed, parseBootstrapDescriptor, prepareBundledRuntime, prepareHostCoreRuntime, projectArtifactMaterialization, projectArtifactSchemaGuide, runTiinexJson, projectEditorAssistanceText, projectHandoffCarrierMajorFrontier, projectHandoffCarrierOutputCollision, projectHandoffCarrierTransportName, projectHandoffEndpoints, projectOperatorContext, projectPackageTransport, projectStagedValidation, projectTransitionCatalog, projectTransitionNeighborhood, projectWorkspaceCarrierEntry, projectWorkspaceLanding, projectWorkspacePackageSources, projectWorkspaceSessionRoles } from '../dist/tiinex/bootstrap.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
+// Windows directory junctions exercise physical alias resolution without
+// requiring the privilege needed to create directory symbolic links.
+const directoryLinkType = process.platform === 'win32' ? 'junction' : 'dir';
 let count = 0;
 async function test(name, fn) {
   await fn();
@@ -2779,23 +2782,18 @@ await test('Workspace empty-directory cleanup treats symlinks as material and ra
   try {
     await fs.mkdir(path.join(root, 'race/child'), { recursive: true });
     await fs.mkdir(path.join(root, 'target'), { recursive: true });
-    let symlinkCreated = false;
-    try {
-      await fs.symlink(path.join(root, 'target'), path.join(root, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
-      symlinkCreated = true;
-    } catch (error) {
-      if (!['EPERM', 'EACCES', 'UNKNOWN'].includes(error?.code)) throw error;
-    }
+    await fs.symlink(path.join(root, 'target'), path.join(root, 'linked'), directoryLinkType);
+    assert.ok((await fs.lstat(path.join(root, 'linked'))).isSymbolicLink());
     const plan = await planEmptyDirectoryCleanup(root);
     assert.ok(plan.directories.includes('race/child'));
     assert.ok(plan.directories.includes('race'));
-    if (symlinkCreated) assert.ok(!plan.directories.includes('linked'));
+    assert.ok(!plan.directories.includes('linked'));
     await fs.writeFile(path.join(root, 'race/keep.txt'), 'arrived-after-preview');
     const removed = await applyEmptyDirectoryCleanup(plan);
     assert.ok(removed.includes('race/child'));
     assert.ok(!removed.includes('race'));
     await fs.access(path.join(root, 'race/keep.txt'));
-    if (symlinkCreated) await fs.lstat(path.join(root, 'linked'));
+    assert.ok((await fs.lstat(path.join(root, 'linked'))).isSymbolicLink());
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
@@ -3384,27 +3382,8 @@ await test('Local Core mode survives a linked-extension restart and does not wea
     await fs.writeFile(path.join(coreCheckout, 'tools', 'tiinex-portable.mjs'), 'export {};\n');
     await fs.writeFile(path.join(installedCore, 'package.json'), JSON.stringify(corePackage('0.1.1')));
     await fs.writeFile(path.join(installedCore, 'tools', 'tiinex-portable.mjs'), 'export {};\n');
-    try {
-      try {
-        try {
-          try {
-            await fs.symlink(extensionCheckout, extensionLink, 'dir');
-          } catch (error) {
-            if (error && typeof error === 'object' && 'code' in error && error.code === 'EPERM') return;
-            throw error;
-          }
-        } catch (error) {
-          if (error && typeof error === 'object' && 'code' in error && error.code === 'EPERM') return;
-          throw error;
-        }
-      } catch (error) {
-        if (error && typeof error === 'object' && 'code' in error && error.code === 'EPERM') return;
-        throw error;
-      }
-    } catch (error) {
-      if (error && typeof error === 'object' && 'code' in error && error.code === 'EPERM') return;
-      throw error;
-    }
+    await fs.symlink(extensionCheckout, extensionLink, directoryLinkType);
+    assert.equal(await fs.realpath(extensionLink), await fs.realpath(extensionCheckout));
 
     // Switch all to Local intentionally leaves the reviewed manifest/lock on
     // the published line while installing local Core bytes into node_modules.
@@ -3448,12 +3427,8 @@ await test('explicit persisted Local mode survives restart and Published mode re
     await fs.writeFile(path.join(coreCheckout, 'package.json'), JSON.stringify({ name: '@tiinex/core', version: '0.99.0' }));
     await fs.writeFile(path.join(coreCheckout, 'tools', 'tiinex-portable.mjs'), 'export {};\n');
     await fs.writeFile(path.join(extensionCheckout, '.vscode', 'link', 'dependency-mode.json'), JSON.stringify({ mode: 'local', coreRoot: '../core' }));
-    try {
-      await fs.symlink(extensionCheckout, extensionLink, 'dir');
-    } catch (error) {
-      if (error && typeof error === 'object' && 'code' in error && error.code === 'EPERM') return;
-      throw error;
-    }
+    await fs.symlink(extensionCheckout, extensionLink, directoryLinkType);
+    assert.equal(await fs.realpath(extensionLink), await fs.realpath(extensionCheckout));
     const local = await prepareBundledRuntime(extensionLink, process.execPath);
     try { assert.equal(path.resolve(local.root), path.resolve(coreCheckout)); }
     finally { await local.dispose(); }
@@ -4794,7 +4769,9 @@ await test('Host Core runtime collapses physical path aliases before declaring s
     await fs.mkdir(path.join(core, 'tools'), { recursive: true });
     await fs.writeFile(path.join(core, 'package.json'), JSON.stringify({ name: '@tiinex/core', version: '1.0.0' }));
     await fs.writeFile(path.join(core, 'tools', 'tiinex-portable.mjs'), 'export {};\n');
-    await fs.symlink(core, alias, 'dir');
+    await fs.symlink(core, alias, directoryLinkType);
+    assert.equal(await fs.realpath(alias), await fs.realpath(core));
+    assert.ok((await fs.lstat(alias)).isSymbolicLink());
     await fs.writeFile(path.join(extension, '.vscode', 'link', 'dependency-mode.json'), JSON.stringify({ mode: 'all-local', coreRoot: '../core' }));
     const runtime = await prepareHostCoreRuntime(extension, [alias, core], process.execPath);
     try { assert.equal(await fs.realpath(runtime.root), await fs.realpath(core)); }
