@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { qualifyVsixReleaseCoreBinding } from '../scripts/vsix-release-policy.mjs';
 import { qualifyReleaseContentLock } from '../scripts/vsix-release-content.mjs';
 import { qualifyMarketplaceContents } from '../scripts/vsix-marketplace-contents.mjs';
@@ -99,3 +99,29 @@ try {
   assert.doesNotMatch(packager, /useWindowsShell/);
 } finally { await rm(launchScratch, { recursive: true, force: true }); }
 console.log('PASS shell-free Node/npm launch preserves arguments containing spaces');
+
+// Regression: Node --import consumes an ESM module specifier, not an OS path.
+// A drive letter is a URL scheme; percent/hash/space need encoding too.
+const rawWindowsPath = 'C:\\Program Files\\Tiinex\\runtime #100%.mjs';
+const invalid = spawnSync(process.execPath, ['--import', rawWindowsPath, '-e', ''], { encoding: 'utf8', shell: false });
+assert.notEqual(invalid.status, 0);
+assert.match(invalid.stderr, /ERR_UNSUPPORTED_ESM_URL_SCHEME/);
+assert.equal(pathToFileURL(rawWindowsPath, { windows: true }).href, 'file:///C:/Program%20Files/Tiinex/runtime%20%23100%25.mjs');
+const esmScratch = await mkdtemp(path.join(tmpdir(), 'tiinex esm with spaces '));
+try {
+  const preload = path.join(esmScratch, 'runtime #100%.mjs');
+  await writeFile(preload, 'globalThis.tiinexPreloadProbe = 42; export const marker = 42;');
+  const url = pathToFileURL(preload).href;
+  const child = spawnSync(process.execPath, ['--import', url, '-e', 'console.log(globalThis.tiinexPreloadProbe)'], { encoding: 'utf8', shell: false });
+  assert.equal(child.status, 0, child.stderr);
+  assert.equal(child.stdout.trim(), '42');
+  assert.equal((await import(url)).marker, 42);
+  const fixture = await readFile(path.join(root, 'scripts/test-installed-core-fixture.mjs'), 'utf8');
+  const host = await readFile(path.join(root, 'scripts/run-host-boundaries.mjs'), 'utf8');
+  const deferred = await readFile(path.join(root, 'test/deferredFormTransaction.integration.cjs'), 'utf8');
+  assert.match(fixture, /\['--import', pathToFileURL\(bootstrapPath\)\.href,/);
+  assert.match(host, /\['--import', pathToFileURL\(testBootstrap\)\.href,/);
+  assert.match(host, /TIINEX_TEST_NATIVE_ROOT: nativeRoot/);
+  assert.match(deferred, /import\(pathToFileURL\(path\.resolve\(/);
+} finally { await rm(esmScratch, { recursive: true, force: true }); }
+console.log('PASS ESM preload and dynamic import use encoded file URLs, including Windows drive paths');

@@ -2,7 +2,7 @@ import { cp, mkdir, mkdtemp, readFile, rm, writeFile, access } from 'node:fs/pro
 import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { npmInvocation } from './npm-invocation.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -127,7 +127,7 @@ if (!['ready','qualified'].includes(runtime.status)) throw new Error('tiinex.tes
 `, 'utf8');
 
   console.log(`Tiinex test composition: local Core packed as lockfile ${lockedVersion}; content sources installed through local npm tarballs: ${content.map((item) => item.name).join(', ') || '(none)'}.`);
-  await run(process.execPath, ['--import', bootstrapPath, 'test/run.mjs'], ROOT);
+  await run(process.execPath, ['--import', pathToFileURL(bootstrapPath).href, 'test/run.mjs'], ROOT);
 } finally {
   for (const { target, backup, had } of backups.values()) {
     await rm(target, { recursive: true, force: true });

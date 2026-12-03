@@ -18,7 +18,7 @@ import { projectArtifactAuthoringModel } from '../dist/core/artifactAuthoringMod
 import { localArtifactReference } from '../dist/core/artifactReferencePicker.js';
 import { qualifiedFileAttachmentFields } from '../dist/core/formAttachmentFields.js';
 import { artifactAuthoringCandidateCapability, PARTY_REFERENCE_CANDIDATE_SOURCE, partyReferenceAuthoringFillValue, partyReferenceCandidateSatisfiesAffordance } from '../dist/core/artifactAuthoringCandidateSource.js';
-import { dedupeTransitionPresetCandidates, qualifiedTransitionPresetCandidates } from '../dist/core/artifactAuthoringPresets.js';
+import { dedupeTransitionPresetCandidates, qualifiedTransitionPresetCandidates, projectTransitionAuthoringPresets } from '../dist/core/artifactAuthoringPresets.js';
 import { incomingReviewPresentation, incomingReviewReady } from '../dist/core/incomingReview.js';
 import { incomingSourceStatus, incomingSourceUnavailableMessage } from '../dist/core/incomingSource.js';
 import { artifactCreationReady, requireArtifactCreationReady } from '../dist/core/artifactAuthoringQualification.js';
@@ -390,7 +390,7 @@ await test('bootstrap replacement filename allocation and Transport title wiring
   assert.equal(command('tiinex.transport.buildBootstrapReplacement')?.enablement, '!tiinex.transport.bootstrapCarrierBuilding');
   assert.equal(command('tiinex.transport.buildEmptyHandoff')?.title, 'Build Empty Handoff Package');
   assert.equal(command('tiinex.transport.buildEmptyHandoff')?.enablement, '!tiinex.transport.bootstrapCarrierBuilding');
-  assert.equal(command('tiinex.transport.copyText')?.icon, '$(copy)');
+  assert.equal(command('tiinex.transport.copyText')?.icon, '$(arrow-right)');
   assert.equal(command('tiinex.transport.copyBootstrapReplacementText'), undefined);
   const titles = manifest.contributes?.menus?.['view/title'] || [];
   assert.ok(titles.some((item) => item.command === 'tiinex.transport.buildBootstrapReplacement' && item.when === 'view == tiinex.transport'));
@@ -650,7 +650,8 @@ await test('generic authoring UX keeps Party, Transition and host-state hydratio
   assert.ok(panel.indexOf('panel.webview.onDidReceiveMessage') < panel.indexOf('panel.webview.html = html'), 'webview message receiver must be registered before HTML can emit authoring-ready');
   const tree = await fs.readFile(path.join(root, 'src', 'operatorTrees.ts'), 'utf8');
   assert.match(tree, /schemaTransitionNeighborhood\(schemaId/);
-  assert.match(tree, /Preset \/ intent/);
+  assert.match(tree, /return projectTransitionAuthoringPresets\(transitionDefinitions\)/);
+  assert.match(tree, /templateLabel: initialPresentation\.templateLabel/);
   assert.match(tree, /fastTransitionPromise/);
   assert.match(tree, /authoringAssistPromise/);
   assert.match(tree, /enrichedTransitionPromise/);
@@ -1185,8 +1186,8 @@ await test('extension contributes stable Discovery, Incoming, Outgoing and Trans
   assert.equal(commands.get('tiinex.transport.send')?.title, 'Send to Transport');
   assert.equal(commands.get('tiinex.transport.copyPackage')?.title, 'Open Folder');
   assert.equal(commands.get('tiinex.transport.copyPackage')?.icon, '$(folder-opened)');
-  assert.equal(commands.get('tiinex.transport.copyText')?.title, 'Copy Transport Text');
-  assert.equal(commands.get('tiinex.transport.copyText')?.icon, '$(copy)');
+  assert.equal(commands.get('tiinex.transport.copyText')?.title, 'Guided Handoff');
+  assert.equal(commands.get('tiinex.transport.copyText')?.icon, '$(arrow-right)');
   assert.equal(commands.get('tiinex.transport.guidedEntry')?.title, 'Guided Entry');
   assert.notEqual(commands.get('tiinex.transport.copyPackage')?.icon, commands.get('tiinex.transport.copyText')?.icon);
   assert.equal(commands.get('tiinex.transport.close')?.title, 'Remove');
@@ -1251,7 +1252,7 @@ await test('extension contributes stable Discovery, Incoming, Outgoing and Trans
   assert.ok(itemMenus.some((item) => item.command === 'tiinex.transport.send' && /incomingResolvedHandoff/.test(item.when || '')));
   assert.ok(itemMenus.some((item) => item.command === 'tiinex.transport.copyPackage' && /transportPackage/.test(item.when || '') && item.group === 'inline@1'));
   assert.ok(itemMenus.some((item) => item.command === 'tiinex.transport.guidedEntry' && /transportPackagePointerless/.test(item.when || '') && item.group === 'inline@2'));
-  assert.ok(itemMenus.some((item) => item.command === 'tiinex.transport.guidedEntry' && /viewItem == tiinex\.transportPackage/.test(item.when || '') && !/Pointerless/.test(item.when || '') && item.group === 'inline@2'));
+  assert.ok(itemMenus.some((item) => item.command === 'tiinex.transport.guidedEntry' && /viewItem == tiinex\.transportPackage/.test(item.when || '') && !/Pointerless/.test(item.when || '') && item.group === 'inline@3'));
   assert.ok(itemMenus.some((item) => item.command === 'tiinex.transport.copyText' && item.when === 'view == tiinex.transport && viewItem == tiinex.transportPackageBootstrapReplacement'), 'bootstrap replacement is explicitly text-copyable');
   assert.equal(itemMenus.some((item) => item.command === 'tiinex.transport.copyText' && item.when === 'view == tiinex.transport && viewItem == tiinex.transportPackage'), false);
   assert.ok(itemMenus.some((item) => item.command === 'tiinex.transport.close' && /transportPackage/.test(item.when || '') && item.group === 'inline@9'));
@@ -1334,7 +1335,7 @@ await test('Operator Party uses one canonical picker setting with None/manual mo
   assert.match(source, /inspect<string>\('operator\.party'\)/);
   assert.match(source, /ConfigurationTarget\.Workspace/);
   assert.match(source, /ConfigurationTarget\.Global/);
-  assert.match(tree, /resolveOperatorParty\(this\.extensionPath\)/);
+  assert.match(tree, /resolveOperatorParty\(this\.extensionPath, undefined, \(\) => this\.localWorkspaceChoices\(\)\)/);
   assert.match(tree, /authors,/);
   assert.match(authoring, /--authors|authors/);
   assert.match(tree, /incoming\.autoShowPartyHandoff/);
@@ -1429,6 +1430,8 @@ await test('extension activation synchronously registers all native Tiinex views
   const beforeCache = new Set(Object.keys(require.cache));
   const registeredCommands = [];
   const registeredViews = [];
+  const registeredDocumentSchemes = [];
+  let closeDocumentSubscriptions = 0;
   const activationErrors = [];
 
   class EventEmitter {
@@ -1460,13 +1463,14 @@ await test('extension activation synchronously registers all native Tiinex views
       createOutputChannel() { throw new Error('activation-startup-probe-stop'); }
     },
     workspace: {
-      registerTextDocumentContentProvider() { return disposable(); },
+      registerTextDocumentContentProvider(scheme) { registeredDocumentSchemes.push(scheme); return disposable(); },
       onDidChangeConfiguration() { return disposable(); },
       onDidChangeWorkspaceFolders() { return disposable(); },
       onDidCreateFiles() { return disposable(); },
       onDidDeleteFiles() { return disposable(); },
       onDidRenameFiles() { return disposable(); },
-      onDidSaveTextDocument() { return disposable(); }
+      onDidSaveTextDocument() { return disposable(); },
+      onDidCloseTextDocument() { closeDocumentSubscriptions++; return disposable(); }
     },
     languages: { registerDocumentLinkProvider() { return disposable(); } },
     commands: {
@@ -1494,6 +1498,8 @@ await test('extension activation synchronously registers all native Tiinex views
   }
 
   assert.deepEqual(registeredViews, ['tiinex.discovery', 'tiinex.incoming', 'tiinex.outgoing', 'tiinex.transport']);
+  assert.ok(registeredDocumentSchemes.includes('tiinex-transport'), 'transport receipt preview must register its read-only content provider');
+  assert.ok(closeDocumentSubscriptions >= 1, 'transport preview must release closed document material');
   for (const command of ['tiinex.discovery.refresh', 'tiinex.incoming.refresh', 'tiinex.outgoing.refresh', 'tiinex.transport.refresh']) {
     assert.ok(registeredCommands.includes(command), `${command} must be registered during activation`);
   }
@@ -2177,7 +2183,7 @@ await test('linked-extension Local and Latest shortcuts are distinct portable np
   assert.equal(local?.type, 'npm');
   assert.equal(local?.script, 'dev:build:local');
   assert.equal(local?.dependsOn, undefined);
-  assert.deepEqual(local?.group, { kind: 'build', isDefault: false });
+  assert.deepEqual(local?.group, { kind: 'test', isDefault: true });
   assert.equal(latest?.type, 'npm');
   assert.equal(latest?.script, 'dev:build:latest');
   assert.equal(latest?.dependsOn, undefined);
@@ -2376,9 +2382,11 @@ await test('generic Artifact Authoring renders Core contracts while Handoff host
   assert.doesNotMatch(tree, /transitionAuthoringNeighborhood/);
   assert.match(tree, /Attachment does not mean applicable, executable, recommended, or ordered/);
   assert.match(await fs.readFile(path.resolve(HERE, '..', 'src', 'core', 'artifactAuthoringPresets.ts'), 'utf8'), /candidate\.authoringProfile\?\.state === 'qualified'/);
-  assert.match(tree, /templateLabel: 'Preset \/ intent'/);
-  assert.match(tree, /selectedTemplateId: 'manual'/);
-  assert.match(tree, /Manual \/ custom/);
+  assert.match(tree, /return projectTransitionAuthoringPresets\(transitionDefinitions\)/);
+  const manualPresentation = projectTransitionAuthoringPresets([]);
+  assert.equal(manualPresentation.templateLabel, 'Preset / intent');
+  assert.equal(manualPresentation.selectedTemplateId, 'manual');
+  assert.deepEqual(manualPresentation.templates.map(({id, label, defaults}) => ({id, label, defaults})), [{id: 'manual', label: 'Manual / custom', defaults: {}}]);
   assert.doesNotMatch(tree, /id: 'work'|id: 'conversation'|id: 'discuss'/);
   assert.doesNotMatch(tree, /bounded-work Handoff contract|bounded live conversation or brainstorm|bounded review Handoff contract/);
   assert.match(panel, /input\.templateLabel \|\| 'Preset'/);
@@ -2873,16 +2881,24 @@ await test('file-safe Incoming conflicts retain exact Git sides, preserve binary
 });
 
 
-await test('package-level Transport uses Guided Entry while Handoff Pointer rows retain exact Copy Transport Text', async () => {
+await test('package-level Guided Entry remains independent while Guided Handoff selects a route and target', async () => {
   const fs = await import('node:fs/promises');
   const root = path.resolve(HERE, '..');
   const tree = await fs.readFile(path.join(root, 'src', 'operatorTrees.ts'), 'utf8');
   const bootstrap = await fs.readFile(path.join(root, 'src', 'tiinex', 'bootstrap.ts'), 'utf8');
   const manifest = JSON.parse(await fs.readFile(path.join(root, 'package.json'), 'utf8'));
-  assert.match(tree, /contextValue: \/\^tiinex-bootstrap-replacement[\s\S]*?tiinex\.transportPackageBootstrapReplacement'[\s\S]*?routeLess \? 'tiinex\.transportPackagePointerless' : 'tiinex\.transportPackage'/);
+  assert.match(tree, /contextValue: bootstrapOnlyCarrierKind\(item\.filename\) === 'replacement' \? 'tiinex\.transportPackageBootstrapReplacement' : bootstrapOnlyCarrierKind\(item\.filename\) === 'empty' \? 'tiinex\.transportPackageBootstrapOnly' : routeLess \? 'tiinex\.transportPackagePointerless' : 'tiinex\.transportPackage'/);
   assert.match(tree, /register\('tiinex\.transport\.guidedEntry'/);
   assert.match(tree, /private async guidedEntryTransport\(/);
-  assert.match(tree, /Guided Entry · Choose Handoff route/);
+  assert.match(tree, /Guided Handoff · Choose Handoff route/);
+  const independent = tree.slice(tree.indexOf('private async guidedEntryTransport('), tree.indexOf('private async copyTransportText('));
+  assert.match(independent, /await this\.guidedEntryTransportText\(item\)/);
+  assert.doesNotMatch(independent, /guidedHandoffTransportText|routeId/);
+  const handoff = tree.slice(tree.indexOf('private async guidedHandoffTransportText('), tree.indexOf('private async guidedEntryTransportText('));
+  assert.match(handoff, /Guided Handoff · Where/);
+  assert.match(handoff, /projectTransportCompletion\(runtime, item\.packagePath, \{ route: routeId, targetEntryId \}\)/);
+  const copy = tree.slice(tree.indexOf('private async copyTransportText('), tree.indexOf('private async projectTransportReceipt('));
+  assert.match(copy, /vscode\.env\.clipboard\.writeText\(receipt\.clipboardText\)/);
   assert.match(bootstrap, /if \(route\) args\.push\('--route', route\)/);
   assert.ok(manifest.contributes.commands.some((item) => item.command === 'tiinex.transport.guidedEntry' && item.title === 'Guided Entry'));
   const itemMenus = manifest.contributes?.menus?.['view/item/context'] || [];
@@ -3875,8 +3891,13 @@ await test('diagnostics controller captures unsaved bytes before debounce and di
 await test('native Quick Fixes include deterministic shared-Core actions qualified with explicit host resolution evidence', async () => {
   const fs = await import('node:fs/promises');
   const source = await fs.readFile(path.resolve(HERE, '..', 'src', 'diagnostics.ts'), 'utf8');
-  assert.match(source, /startsWith\('deterministic-shared-core'\)/);
-  assert.doesNotMatch(source, /qualification === 'deterministic-shared-core'/);
+  const quickFix = source.slice(source.indexOf('private async codeActions('));
+  assert.match(quickFix, /entry\.kind === 'replace-document' && String\(entry\.qualification \|\| ''\)\.startsWith\('deterministic-shared-core'\)/);
+  assert.doesNotMatch(quickFix, /qualification === 'deterministic-shared-core'/);
+  const locate = source.slice(source.indexOf('async locateParent('), source.indexOf('private async codeActions('));
+  assert.match(locate, /a\.id === 'relocate-selected-parent-and-self-seal' && a\.kind === 'replace-document' && a\.qualification === 'deterministic-shared-core'/);
+  assert.match(locate, /action\.id === 'refresh-descendant-integrity' && action\.kind === 'replace-record-set' &&\s*action\.qualification === 'deterministic-shared-core'/);
+  assert.match(locate, /choice === 'Repair descendants'/);
 });
 
 await test('native Quick Fixes are a thin projection of shared-Core diagnostics, ranges and replacement bytes', async () => {
@@ -4037,7 +4058,8 @@ await test('Guided Entry UI presents Core WHAT before Core WHERE without OpenAI 
   assert.ok(what >= 0 && where > what && role > where, 'WHAT → WHERE → Role order must remain explicit');
   assert.match(guided, /const targetProjection = await projectWorkspaceCarrierEntry/);
   assert.match(guided, /const targetOptions = targetProjection\.targetOptions \|\| \[\]/);
-  assert.match(guided, /targetEntryId\);/);
+  assert.match(guided, /projectWorkspaceCarrierEntry\(runtime, item\.packagePath, modeSelection\.mode, customInstruction, primaryInput, participantInputs, '', targetEntryId, undefined, item\.routes\.length > 0\)/);
+  assert.match(guided, /projectTransportCompletion\(runtime, item\.packagePath, \{\s*independentEntry: item\.routes\.length > 0, entryId: modeSelection\.mode, targetEntryId, customInstruction,/);
   assert.match(guided, /No environment-specific Target Entry/);
   assert.doesNotMatch(guided, /ChatGPT Web|OpenAI/);
 });
@@ -4590,8 +4612,9 @@ await test('Candidate 018 keeps lineage as artifact membership and normalizes na
     'account', 'add', 'arrow-down', 'arrow-right', 'arrow-swap', 'arrow-up', 'check', 'circle-slash', 'clear-all', 'close', 'cloud', 'cloud-download',
     'comment', 'copy', 'debug-disconnect', 'diff', 'file-zip', 'folder-opened', 'git-merge', 'git-pull-request-create',
     'discard', 'link', 'list-selection', 'list-tree', 'new-file', 'package', 'paperclip', 'preview', 'references', 'refresh', 'replace-all',
-    'root-folder-opened', 'save', 'send', 'settings', 'target', 'tools', 'trash'
+    'robot', 'root-folder-opened', 'save', 'send', 'settings', 'target', 'tools', 'trash'
   ]);
+  assert.equal(commands.get('tiinex.agent.previewRoleSync')?.icon, '$(robot)');
   const contributedCodicons = (manifest.contributes?.commands || [])
     .map((item) => typeof item.icon === 'string' && /^\$\(([^)]+)\)$/.exec(item.icon)?.[1])
     .filter(Boolean);

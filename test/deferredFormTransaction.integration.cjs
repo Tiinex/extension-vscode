@@ -1,6 +1,7 @@
 'use strict';
 const assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),os=require('node:os');
 const ts=require('typescript');
+const {pathToFileURL}=require('node:url');
 const root=path.resolve(__dirname,'..');
 const modules=new Map();
 let openedTechnicalPreview=0,extraConfirmation=0;
@@ -10,7 +11,7 @@ function load(rel){const f=path.resolve(root,'src',rel+'.ts');if(modules.has(f))
  const req=(id)=>id==='vscode'?vscode:id==='../host/corePackageBinding'?{qualifyInstalledCore:async()=>({root:path.resolve(process.env.TIINEX_TEST_CORE_ROOT||path.join(root,'../core'))})}:id==='./lineageMaintenance'?load('vscode/lineageMaintenance'):id==='./lineageMaintenanceInventory'?load('vscode/lineageMaintenanceInventory'):id==='../core/deferredFormAttachment'?load('core/deferredFormAttachment'):(id==='../core/artifactReferencePicker'||id==='./artifactReferencePicker')?load('core/artifactReferencePicker'):require(id);
  new Function('require','module','exports','__filename','__dirname',code)(req,m,m.exports,f,path.dirname(f));modules.set(f,m.exports);return m.exports;}
 const deferred=load('vscode/deferredFormTransaction');const links=load('core/artifactReferencePicker');const lineage=load('vscode/lineageMaintenance');
-async function run(){const core=await import(path.resolve(process.env.TIINEX_TEST_CORE_ROOT||path.join(root,'../core'),'src/integrity/integrity.c14nV2.js'));const fixture=fs.mkdtempSync(path.join(os.tmpdir(),'tiinex-deferred-host-'));
+async function run(){const core=await import(pathToFileURL(path.resolve(process.env.TIINEX_TEST_CORE_ROOT||path.join(root,'../core'),'src/integrity/integrity.c14nV2.js')).href);const fixture=fs.mkdtempSync(path.join(os.tmpdir(),'tiinex-deferred-host-'));
  try{
   fs.mkdirSync(path.join(fixture,'.topics/assets'),{recursive:true});fs.mkdirSync(path.join(fixture,'.topics/work/evidence'),{recursive:true});
   const original=Buffer.from([1,2,3,255,73,68]);const src=path.join(fixture,'.topics/assets/a.png');fs.writeFileSync(src,original);

@@ -60,7 +60,7 @@ try {
     return request === 'vscode' ? vscode : originalLoad.call(this, request, parent, isMain);
   };
   const { buildHandoffPackageFromForm, loadHandoffRouteChoicesForSource } = require('../dist/packageBuilder.js');
-  const { prepareBundledRuntime, preparePackageRuntimeWithRecovery, runTiinexJson } = require('../dist/tiinex/bootstrap.js');
+  const { prepareBundledRuntime, preparePackageRuntimeWithRecovery, runTiinexJson, projectPackageTransport } = require('../dist/tiinex/bootstrap.js');
   const { extractZipBuffer, inspectZipBuffer, readExactZipEntryFromBuffer } = require('../dist/host/zip.js');
   const filename = 'business-001-9-2.handoff-package.zip';
   const input = { routeId: 'workspace-carrier:none', workspaceIds: ['vscode'], outputDirectory: output, expectedCarrierFilename: filename };
@@ -68,7 +68,8 @@ try {
   assert.equal(path.basename(built.outputPath), filename);
   assert.deepEqual(await readdir(output), [filename]);
   assert.match(built.routingText, /Start:\n001-1-READ-BEFORE-PROCEEDING\.trace\.md/);
-  assert.match(built.routingText, /pointerless Workspace carrier/);
+  assert.equal(built.routeRoutingTexts.length, 0);
+  assert.equal(built.autoCopiedTransportText, false);
   assert.doesNotMatch(built.routingText, /Continue from:/i);
   const builtOuter = await readFile(built.outputPath);
   const builtOuterEntries = await inspectZipBuffer(builtOuter);
@@ -81,6 +82,9 @@ try {
   pass('real extension package builder writes the displayed pointerless filename and shared Core applies .gitignore to the nested Workspace snapshot');
   const runtime = await prepareBundledRuntime(root, process.execPath);
   try {
+    const projectedTransport = await projectPackageTransport(runtime, built.outputPath);
+    assert.equal(projectedTransport.status, 'ready');
+    assert.equal(built.routingText, projectedTransport.humanOutput.normalInlineRouting.content.trim());
     const orientation = await runTiinexJson(runtime, ['orient-handoff-package', built.outputPath]);
     assert.equal(orientation.status, 'ready');
     assert.deepEqual(orientation.workspaces.map(w => w.id), ['vscode']);
@@ -233,9 +237,8 @@ try {
     await rm(receipt.output, { force: true });
     pass('extracted VSIX loads its bundled lockfile and runs its own public Core entrypoint');
   } catch (error) {
-    const text = `${error?.message || ''}\n${error?.stderr || ''}`;
-    if (process.platform === 'win32' && /spawn EINVAL/i.test(text)) pass('VSIX packaging smoke is skipped on Windows when process spawn returns EINVAL in this host environment');
-    else throw error;
+    // A failed Windows spawn is a real test failure, not a passing VSIX scenario.
+    throw error;
   }
 } finally {
   Module._load = originalLoad;
