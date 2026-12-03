@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { npmInvocation } from './npm-invocation.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, '..');
@@ -16,7 +17,8 @@ const MODE_PATH = path.join(ROOT, '.vscode', 'link', 'dependency-mode.json');
 
 function run(command, args, cwd, stdio = 'inherit') {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { cwd, stdio, shell: process.platform === 'win32' });
+    const invocation = command === 'npm' ? npmInvocation(args) : { command, args };
+    const child = spawn(invocation.command, invocation.args, { cwd, stdio, shell: false });
     child.on('error', reject);
     child.on('exit', (code) => code === 0 ? resolve() : reject(new Error(`${command} exited ${code}`)));
   });
@@ -59,7 +61,8 @@ async function packPackage(sourceRoot, scratch, versionOverride = '') {
   await writeFile(manifestPath, `${JSON.stringify(item, null, 2)}\n`, 'utf8');
   const output = [];
   await new Promise((resolve, reject) => {
-    const child = spawn('npm', ['pack', stage, '--pack-destination', scratch, '--silent'], { cwd: scratch, shell: process.platform === 'win32' });
+    const invocation = npmInvocation(['pack', stage, '--pack-destination', scratch, '--silent']);
+    const child = spawn(invocation.command, invocation.args, { cwd: scratch, shell: false });
     child.stdout.on('data', (chunk) => output.push(String(chunk)));
     child.stderr.pipe(process.stderr);
     child.on('error', reject);

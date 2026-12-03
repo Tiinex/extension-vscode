@@ -72,3 +72,30 @@ for(const key of ['extension/node_modules/unreviewed/package.json','extension/.t
 const drift=new Map(actual);drift.set('extension/package.json',Buffer.from(JSON.stringify({...pkg,version:'0.0.0'})));assert.throws(()=>qualifyMarketplaceContents(expected,drift),/manifest-mismatch:version/);
 assert.ok(packager.includes('await verifyVsixFirstUse(bytes)'));
 console.log('PASS Marketplace payload regression rejects missing lock/content/skills, wrong runtime, extra files and changed manifest identity; release content lock is exact and registry-bound');
+
+
+// Regression: Windows Node installations and npm package paths can contain spaces.
+const { npmInvocation } = await import('../scripts/npm-invocation.mjs');
+const { mkdtemp, writeFile, rm } = await import('node:fs/promises');
+const { tmpdir } = await import('node:os');
+const { spawnSync } = await import('node:child_process');
+const launchScratch = await mkdtemp(path.join(tmpdir(), 'tiinex npm with spaces '));
+try {
+  const cli = path.join(launchScratch, 'npm-cli.js');
+  await writeFile(cli, 'console.log(JSON.stringify(process.argv.slice(2)))');
+  const args = ['pack', path.join(launchScratch, 'package folder'), '--silent'];
+  const invocation = npmInvocation(args, { npm_execpath: cli });
+  assert.equal(invocation.command, process.execPath);
+  assert.deepEqual(invocation.args, [cli, ...args]);
+  const launched = spawnSync(invocation.command, invocation.args, { shell: false, encoding: 'utf8' });
+  assert.equal(launched.status, 0, launched.stderr || String(launched.error || ''));
+  assert.deepEqual(JSON.parse(launched.stdout), args);
+  const fixture = await readFile(path.join(root, 'scripts/test-installed-core-fixture.mjs'), 'utf8');
+  assert.match(fixture, /await run\(process\.execPath,/);
+  assert.match(fixture, /spawn\(invocation\.command, invocation\.args, \{ cwd, stdio, shell: false \}\)/);
+  assert.match(fixture, /npmInvocation\(\['pack', stage,/);
+  assert.doesNotMatch(fixture, /shell: process\.platform/);
+  assert.match(packager, /npmInvocation\(\['pack', '--dry-run'/);
+  assert.doesNotMatch(packager, /useWindowsShell/);
+} finally { await rm(launchScratch, { recursive: true, force: true }); }
+console.log('PASS shell-free Node/npm launch preserves arguments containing spaces');

@@ -10,6 +10,7 @@ import { qualifyVsixReleaseCoreBinding } from './vsix-release-policy.mjs';
 import { qualifyCoreAgentAbi } from './vsix-core-abi.mjs';
 import { resolveContentPackages } from './vsix-release-content.mjs';
 import { verifyVsixFirstUse } from './vsix-first-use.mjs';
+import { npmInvocation } from './npm-invocation.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const require = createRequire(import.meta.url);
@@ -114,12 +115,12 @@ console.log(JSON.stringify({
 }));
 
 async function packageRuntimeFiles(root) {
-  const useWindowsShell = process.platform === 'win32';
-  const packed = await run('npm', ['pack', '--dry-run', '--json', '--ignore-scripts', '--offline', root], {
+  const invocation = npmInvocation(['pack', '--dry-run', '--json', '--ignore-scripts', '--offline', root]);
+  const packed = await run(invocation.command, invocation.args, {
     cwd: ROOT,
     maxBuffer: 16 * 1024 * 1024,
     windowsHide: true,
-    shell: useWindowsShell
+    shell: false
   });
   let report;
   try { report = JSON.parse(packed.stdout); }
