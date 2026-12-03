@@ -1165,7 +1165,8 @@
     "test:packed-core-integration": "node scripts/test-packed-core-integration.mjs"
   },
   "dependencies": {
-    "@tiinex/core": "0.45.0"
+    "@tiinex/core": "0.45.0",
+    "@tiinex/native": "0.1.0"
   },
   "devDependencies": {
     "@types/node": "22.10.2",
