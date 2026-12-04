@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { npmInvocation } from './npm-invocation.mjs';
-import { qualifyReleaseContentLock } from './vsix-release-content.mjs';
+import { qualifyReleaseComposition, qualifyReleaseContentLock } from './vsix-release-content.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const REGISTRY = 'https://registry.npmjs.org/';
@@ -56,6 +56,7 @@ async function qualifySource(name, sourceRoot) {
 async function main() {
   const manifestPath = path.join(ROOT,'package.json'), lockPath = path.join(ROOT,'package-lock.json');
   const manifest = await json(manifestPath);
+  qualifyReleaseComposition(manifest);
   const expected = [];
   // The actual production composition is declared by the extension. Never scan
   // other sibling content packages into the public release by accident.
@@ -65,8 +66,7 @@ async function main() {
     const record = JSON.parse(npm(['view',`${name}@latest`,'--json','--prefer-online'], ROOT, true));
     expected.push(qualifyReleaseDependencyMetadata(name, record, sourceCommit));
   }
-  if (!expected.some(item=>item.name==='@tiinex/core') || !expected.some(item=>item.name==='@tiinex/native')) throw Error('tiinex.release.dependencies.required-composition-missing');
-  // Resolve both exact versions in an isolated copy before modifying either
+  // Resolve every exact version in an isolated copy before modifying either
   // durable package file. npm, not the assistant, supplies registry integrity.
   const stage = await mkdtemp(path.join(os.tmpdir(),'tiinex-release-lock-'));
   try {

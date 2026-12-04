@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { collectVscodeSkillEntries } from './skill-packaging.mjs';
 import { qualifyVsixReleaseCoreBinding } from './vsix-release-policy.mjs';
-import { qualifyReleaseContentLock } from './vsix-release-content.mjs';
+import { qualifyReleaseComposition, qualifyReleaseContentLock } from './vsix-release-content.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const manifest = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
@@ -20,7 +20,7 @@ try {
     throw new Error('manifest/lock Core declaration or published integrity record differs');
   qualifyReleaseContentLock(manifest, lock, name);
   qualifyVsixReleaseCoreBinding({ bindingMode: 'installed-package', declaredRange: declared, lockedVersion: record.version, version: record.version }, { release: true });
-  if (!manifest.dependencies?.['@tiinex/native']) errors.push('release Native dependency missing: run npm run release:dependencies against the registry before qualifying');
+  qualifyReleaseComposition(manifest);
   for (const dependency of Object.keys(manifest.dependencies || {}).filter(item => item !== name)) qualifyReleaseContentLock(manifest, lock, dependency);
 } catch (error) { errors.push(`release Core lock: ${error.message}`); }
 

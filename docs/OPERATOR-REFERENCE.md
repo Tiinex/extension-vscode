@@ -2,7 +2,7 @@
 
 Tiinex VS Code is a thin native editor host over the published, host-neutral `@tiinex/core` Tooling surface. VS Code owns editor integration, operator presentation, filesystem/Git host adapters and user confirmations; it does not define Tiinex schema meaning, Handoff semantics, Workspace authority or shared package behavior.
 
-This checkout is a **preparatory 0.1.7 lane**. It may build and qualify candidate VSIX bytes, but it does not declare or authorize 0.1.8. Final contract-dependent integration remains behind the Refactor Turn-2 Core/CLI/Interop frontier.
+The 0.1.8 patch candidate addresses the missing published Interop OpenAI content dependency observed in Marketplace 0.1.7. Candidate versioning does not itself authorize publication or establish wider contract-dependent integration acceptance.
 
 ## Native operator trees
 
@@ -73,16 +73,17 @@ Role/identity presentation scans every qualified local Workspace plus every open
 
 ## Runtime/package boundary
 
-The historical tracked `shared-core/` snapshot and Site-coupled `sync:shared-core` path have been removed. The extension declares exact published production dependencies. Both the manifest and lockfile pin Core `0.45.0` and Native `0.1.0`:
+The historical tracked `shared-core/` snapshot and Site-coupled `sync:shared-core` path have been removed. The extension declares exact published production dependencies. The manifest and lockfile pin the reviewed production composition:
 
 ```json
-"@tiinex/core": "0.45.0",
-"@tiinex/native": "0.1.0"
+"@tiinex/core": "0.59.0",
+"@tiinex/interop-openai": "0.23.0",
+"@tiinex/native": "0.2.0"
 ```
 
 VS Code resolves only the public `@tiinex/core/portable-entry` export (plus the public `package.json` export for version qualification). It does not import private Core source paths and does not ask Core to add new subpaths merely to reproduce the old copied tree.
 
-Parity evidence for this migration is repository-local and mechanical: the former snapshot's 480 `runtime/src` files were byte-identical to the corresponding carried Core 0.1.1 files, its portable entrypoint was byte-identical, and both operation catalogs exposed the same 70 operations. The VSIX includes the installed `@tiinex/core` runtime and the declared Native content package under `extension/node_modules/@tiinex/`. Release qualification requires the actual published dependency composition and isolated first-use checks; local source-based test fixtures are not a Marketplace release.
+Parity evidence for this migration is repository-local and mechanical: the former snapshot's 480 `runtime/src` files were byte-identical to the corresponding carried Core 0.1.1 files, its portable entrypoint was byte-identical, and both operation catalogs exposed the same 70 operations. The VSIX includes the installed `@tiinex/core` runtime and the declared Native and Interop OpenAI content packages under `extension/node_modules/@tiinex/`. Release qualification requires the actual published dependency composition and isolated first-use checks; local source-based test fixtures are not a Marketplace release.
 
 Package generation removes any previous same-version candidate **before** runtime-dependency qualification. A failed build therefore cannot leave a stale candidate looking current. Successful manufacture prints a deterministic receipt containing candidate SHA-256 plus the Core package version, portable entrypoint, file/byte counts and a representation SHA-256.
 

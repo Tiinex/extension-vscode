@@ -4,6 +4,16 @@ import path from 'node:path';
 // The extension is a consumer of published content packages, not their owner.
 // This packer supports declared, dependency-free content packages. Do not silently
 // omit an additional production dependency or discover arbitrary sibling repos.
+// Host distribution contract, not a catalog of semantic Entry definitions.
+// A published extension must be useful outside the Tiinex source checkout.
+export const REQUIRED_RELEASE_PACKAGES = Object.freeze(['@tiinex/core', '@tiinex/native', '@tiinex/interop-openai']);
+
+export function qualifyReleaseComposition(manifest) {
+  for (const name of REQUIRED_RELEASE_PACKAGES) {
+    if (!manifest.dependencies?.[name]) throw new Error(`tiinex.vsix.content.required-dependency-missing:${name}`);
+  }
+}
+
 export function qualifyReleaseContentLock(manifest, lock, name) {
   const declared = manifest.dependencies?.[name];
   const entry = lock.packages?.[`node_modules/${name}`];
@@ -15,6 +25,7 @@ export function qualifyReleaseContentLock(manifest, lock, name) {
 }
 
 export async function resolveContentPackages(root, manifest, lock, release) {
+  if (release) qualifyReleaseComposition(manifest);
   const packages = [];
   for (const name of Object.keys(manifest.dependencies || {}).sort()) {
     if (name === '@tiinex/core') continue;

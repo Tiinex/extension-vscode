@@ -4,7 +4,7 @@ This document describes the release boundary for `tiinex-vscode`. It does not co
 
 ## Local release gate
 
-Before the local release gate, publish the reviewed Core revision through its own npm workflow. If the reviewed Native revision has not been published, publish it through Native's own workflow too. Check the actual release receipts. The sibling `core` and `native` repositories must have their reviewed source committed; this is a source-to-publication acceptance boundary, not a local link mode.
+Before the local release gate, publish the reviewed Core revision through its own npm workflow. Publish the reviewed Native and Interop OpenAI revisions through their own npm workflows if they are not yet published. Check the actual release receipts. The sibling `core`, `native` and `interop-openai` repositories must have their reviewed source committed; this is a source-to-publication acceptance boundary, not a local link mode.
 
 From the extension checkout with Node.js 22.14+:
 
@@ -18,7 +18,7 @@ npm run test:transition-roundtrip
 
 `release:check` runs the static metadata/lock audit, verifies the clean registry-backed installation and its Core ABI, runs the validation suite without local dependency substitutions or ambient content overrides, and finally runs `vsix:release` against the actual installed published composition. The separate transition-roundtrip uses the qualified local Core/Native/Docs fixtures. A development fixture pass does not establish registry-package compatibility.
 
-`vsix:release` now also exercises a truly isolated extracted-package first-use: Core binding, read-only agent ABI, initialization of a disposable local Workspace, pointerless manufacture, reorientation from the generated carrier's own bootstrap, and byte-identical recovery of the original work file and Workspace record. There are no sibling-source or test-content environment overrides in this probe. It does not replace the human installed VS Code acceptance.
+`vsix:release` now also exercises a truly isolated extracted-package first-use: Core binding, read-only agent ABI, initialization of a disposable local Workspace, pointerless manufacture, reorientation from the generated carrier's own bootstrap, and byte-identical recovery of the original work file and Workspace record. In a project with no provider Workspace, Explore must expose the qualified ChatGPT Web Target from the installed content source, render exact Core transport text, and preserve the same Target identity in the manufactured carrier’s independent bootstrap. There are no sibling-source or test-content environment overrides in this probe. It does not replace the human installed VS Code acceptance.
 
 The package manifest also exposes `vscode:prepublish` so an official `vsce package` / `vsce publish` run runs the static audit and the strict release build before official packaging. Do not bypass this hook.
 
@@ -34,14 +34,14 @@ A Marketplace candidate must:
 5. Package with the official VS Code Extension Manager (`@vscode/vsce`) in the release workflow. The public repository uses `master`; use `vsce package --githubBranch master` (or the exact release ref as the content/image base), not the implicit `main` branch. The generated internal `dist/*.vsix` is excluded from official package contents. `package-lock.json` must be explicitly re-included in `.vscodeignore` because vsce otherwise excludes it and the extension's runtime binding requires it. After official packaging, verify the **actual official output** against the strict internal archive produced by prepublish, including the exact runtime, content packages, lockfile, compiled files, skill and media bytes:
 
    ```bash
-   npx @vscode/vsce package --githubBranch master --out ../tiinex-marketplace-0.1.7.vsix
-   npm run marketplace:verify -- ../tiinex-marketplace-0.1.7.vsix
+   npx @vscode/vsce package --githubBranch master --out ../tiinex-marketplace-0.1.8.vsix
+   npm run marketplace:verify -- ../tiinex-marketplace-0.1.8.vsix
    ```
 
-   Replace `0.1.7` with the reviewed release version if it changes. The verifier also repeats the isolated first-use probe against the official archive. A passing internal VSIX alone is not the final artifact gate.
+   Replace `0.1.8` with the reviewed release version if it changes. The verifier also repeats the isolated first-use probe against the official archive. A passing internal VSIX alone is not the final artifact gate.
 6. Publish the same qualified revision; do not rebuild from a different branch or working tree after qualification.
 7. Preserve `@tiinex/core` as the semantic authority. Marketplace packaging must not introduce VS Code-only copies of Core qualification, allocation, route, participant, or render semantics.
-8. Keep extension `src`, tests, `.topics`, local development state, and `dist-audit` out of the shipped Marketplace payload. Bundled `@tiinex/core` runtime files must match Core's own npm package file projection exactly. The release composition must include the exact published first-party Native content dependency; the internal packer carries explicitly declared, dependency-free content packages using their own npm pack projections. An unreviewed transitive production dependency is not silently discarded.
+8. Keep extension `src`, tests, `.topics`, local development state, and `dist-audit` out of the shipped Marketplace payload. Bundled `@tiinex/core` runtime files must match Core's own npm package file projection exactly. The release composition must include the exact published first-party Native and Interop OpenAI content dependencies; the internal packer carries explicitly declared, dependency-free content packages using their own npm pack projections. An unreviewed transitive production dependency is not silently discarded.
 
 ## Automated publishing identity
 

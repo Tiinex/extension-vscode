@@ -80,6 +80,31 @@ export async function probeInstalledFirstUse(root, entrypoint, host) {
     const manufactured = await invoke(entrypoint, root, ['handoff', work, '--carrier-mode', 'workspace', '--new-root', '--workspace-id', init.workspaceId, '--workspace-target', init.path, '--output-dir', outgoing]);
     const carrier = manufactured.transport?.primary?.path;
     if (!carrier || path.dirname(path.resolve(carrier)) !== outgoing || manufactured.verification?.roundtrip !== 'passed') throw new Error('tiinex.vsix.first-use.carrier-not-qualified');
+    // A non-Tiinex project carries no provider Workspace. Exercise the exact
+    // Guided Entry bridge against the installed first-party content dependency.
+    // These identifiers are acceptance expectations only; Core owns the catalog,
+    // current leaf, compatibility, target selection and transport text.
+    const exploreIdentifier = 'tiinex.core.entry.explore.v1';
+    const chatgptIdentifier = 'tiinex.interop.openai.entry.target.chatgpt-web.v1';
+    const probeTarget = async (runtime) => {
+      const entries = await host.projectWorkspaceCarrierEntry(runtime, carrier);
+      if (entries.status !== 'ready' || entries.state !== 'catalog') throw new Error('tiinex.vsix.first-use.entry-catalog-unqualified');
+      const explore = (entries.modes || []).find(item => item.canonicalIdentifier === exploreIdentifier);
+      if (!explore?.id) throw new Error('tiinex.vsix.first-use.explore-entry-missing');
+      const where = await host.projectWorkspaceCarrierEntry(runtime, carrier, explore.id);
+      const targets = (where.targetOptions || []).filter(item => item.canonicalIdentifier === chatgptIdentifier);
+      if (where.status !== 'ready' || targets.length !== 1 || targets[0].sourceKind !== 'content-source') throw new Error('tiinex.vsix.first-use.chatgpt-target-missing-or-unqualified');
+      const target = targets[0];
+      const receipt = await host.projectTransportCompletion(runtime, carrier, { entryId: explore.id, targetEntryId: target.id });
+      if (receipt.status !== 'ready' || receipt.targetSource?.canonicalIdentifier !== chatgptIdentifier || receipt.targetSource?.sourceId !== '@tiinex/interop-openai' || !receipt.clipboardText?.includes(`Qualified Target Entry: ${chatgptIdentifier}`)) throw new Error('tiinex.vsix.first-use.chatgpt-target-transport-unqualified');
+      return { id: target.id, canonicalIdentifier: target.canonicalIdentifier, artifactPath: target.artifactPath };
+    };
+    const installedRuntime = await host.prepareHostCoreRuntime(root, [work], process.execPath);
+    let targetIdentity;
+    try {
+      if (path.resolve(installedRuntime.entrypoint) !== path.resolve(entrypoint)) throw new Error('tiinex.vsix.first-use.target-runtime-substitution');
+      targetIdentity = await probeTarget(installedRuntime);
+    } finally { await installedRuntime.dispose(); }
     const carriedRoles = await catalog(entrypoint, root, [], [{ packagePath: carrier }]);
     if (JSON.stringify(identities(carriedRoles)) !== JSON.stringify(expectedRoles)) throw new Error('tiinex.vsix.first-use.carried-role-discovery-mismatch');
     // A real multi-Workspace host may open canonical Docs alongside its work.
@@ -109,11 +134,13 @@ export async function probeInstalledFirstUse(root, entrypoint, host) {
     try {
       const independent = await invoke(recovered.entrypoint, recovered.root, ['orient', carrier, '--full']);
       if (independent.workspaces?.length !== 1 || independent.workspaces[0].id !== init.workspaceId || independent.workspaces[0].archiveSha256 !== orient.workspaces[0].archiveSha256 || independent.routes?.length !== 0) throw new Error('tiinex.vsix.first-use.independent-orient-mismatch');
+      const recoveredTargetIdentity = await probeTarget(recovered);
+      if (JSON.stringify(recoveredTargetIdentity) !== JSON.stringify(targetIdentity)) throw new Error('tiinex.vsix.first-use.recovered-target-discovery-mismatch');
       const recoveredRoles = await catalog(recovered.entrypoint, recovered.root, [], [{ packagePath: carrier }]);
       if (JSON.stringify(identities(recoveredRoles)) !== JSON.stringify(expectedRoles)) throw new Error('tiinex.vsix.first-use.recovered-role-discovery-mismatch');
       const nested = await host.readExactZipEntryFromFile(carrier, independent.workspaces[0].archivePath);
       if (!(await host.readExactZipEntryFromBuffer(nested, 'README.md')).equals(product) || !(await host.readExactZipEntryFromBuffer(nested, init.path)).equals(await readFile(path.join(work, init.path)))) throw new Error('tiinex.vsix.first-use.work-product-mismatch');
-      return { status: 'ready', agentAbi, init: 'ready', manufacture: 'ready', independentBootstrap: 'ready', workProduct: 'byte-identical', partyDiscovery: 'local-carried-recovered-and-ambient-host-equivalent', boundary: 'local extracted-package CLI smoke; not installed VS Code UI or LLM behavior acceptance' };
+      return { status: 'ready', agentAbi, init: 'ready', manufacture: 'ready', independentBootstrap: 'ready', workProduct: 'byte-identical', partyDiscovery: 'local-carried-recovered-and-ambient-host-equivalent', targetDiscovery: 'installed-and-recovered-chatgpt-web', boundary: 'local extracted-package CLI smoke; not installed VS Code UI or LLM behavior acceptance' };
     } finally { await recovered.dispose(); }
   } finally { await rm(scratch, { recursive: true, force: true }); }
 }
@@ -121,7 +148,7 @@ export async function probeInstalledFirstUse(root, entrypoint, host) {
 export async function verifyVsixFirstUse(bytes) {
   const zip = require('../dist/host/zip.js');
   const { qualifyInstalledCore } = require('../dist/host/corePackageBinding.js');
-  const { preparePackageRuntime, prepareHostCoreRuntime } = require('../dist/tiinex/bootstrap.js');
+  const { preparePackageRuntime, prepareHostCoreRuntime, projectWorkspaceCarrierEntry, projectTransportCompletion } = require('../dist/tiinex/bootstrap.js');
   const scratch = await mkdtemp(path.join(os.tmpdir(), 'tiinex-release-vsix-'));
   try {
     await zip.extractZipBuffer(bytes, scratch);
@@ -130,6 +157,6 @@ export async function verifyVsixFirstUse(bytes) {
     qualifyVsixReleaseCoreBinding(binding, { release: true });
     // Do not accept a fallback resolution outside the extracted extension.
     if (path.resolve(binding.root) !== path.join(root, 'node_modules', '@tiinex', 'core')) throw new Error('tiinex.vsix.first-use.external-core-binding');
-    return await probeInstalledFirstUse(root, binding.entrypoint, { ...zip, preparePackageRuntime, prepareHostCoreRuntime });
+    return await probeInstalledFirstUse(root, binding.entrypoint, { ...zip, preparePackageRuntime, prepareHostCoreRuntime, projectWorkspaceCarrierEntry, projectTransportCompletion });
   } finally { await rm(scratch, { recursive: true, force: true }); }
 }

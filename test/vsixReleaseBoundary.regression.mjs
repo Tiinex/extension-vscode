@@ -4,7 +4,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { qualifyVsixReleaseCoreBinding } from '../scripts/vsix-release-policy.mjs';
-import { qualifyReleaseContentLock } from '../scripts/vsix-release-content.mjs';
+import { qualifyReleaseComposition, qualifyReleaseContentLock } from '../scripts/vsix-release-content.mjs';
 import { qualifyMarketplaceContents } from '../scripts/vsix-marketplace-contents.mjs';
 import { qualifyCoreAgentAbi } from '../scripts/vsix-core-abi.mjs';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
@@ -32,6 +32,10 @@ const script=await readFile(path.join(root,'scripts/package-vsix-release.mjs'),'
 assert.match(script,/TIINEX_VSIX_RELEASE: '1'/);
 const pkg=JSON.parse(await readFile(path.join(root,'package.json'),'utf8'));
 assert.ok(pkg.scripts['vsix:release'].includes('package-vsix-release.mjs'));
+assert.doesNotThrow(() => qualifyReleaseComposition(pkg));
+const missingTarget = structuredClone(pkg);
+delete missingTarget.dependencies['@tiinex/interop-openai'];
+assert.throws(() => qualifyReleaseComposition(missingTarget), /required-dependency-missing:@tiinex\/interop-openai/);
 console.log('PASS Marketplace VSIX release guard rejects local/placeholder/mismatched Core and preserves development-smoke distinction');
 
 // Regression: official vsce's default ignores package-lock.json. The runtime
@@ -53,6 +57,7 @@ const expected=new Map([
   ['extension/dist/extension.js',Buffer.from('fixture runtime')],
   ['extension/node_modules/@tiinex/core/tools/tiinex-portable.mjs',Buffer.from('core bytes')],
   ['extension/node_modules/@tiinex/native/.topics/.schemas/example.md',Buffer.from('native bytes')],
+  ['extension/node_modules/@tiinex/interop-openai/.topics/.entries/where/chatgpt-web/example.trace.md',Buffer.from('target bytes')],
   ['extension/skills/tiinex-discovery/SKILL.md',Buffer.from('skill bytes')],
   ['extension/media/tiinex-marketplace.png',Buffer.from('media bytes')],
   ['extension/README.md',Buffer.from('source README')],
@@ -62,7 +67,7 @@ const expected=new Map([
 ]);
 const actual=new Map(expected); actual.delete('extension/README.md'); actual.delete('extension/CHANGELOG.md'); actual.set('extension/readme.md',Buffer.from('vsce-rewritten README')); actual.set('extension/changelog.md',Buffer.from('vsce-rewritten changelog'));
 assert.equal(qualifyMarketplaceContents(expected,actual).status,'ready');
-for(const key of ['extension/package-lock.json','extension/readme.md','extension/node_modules/@tiinex/native/.topics/.schemas/example.md','extension/skills/tiinex-discovery/SKILL.md']) {
+for(const key of ['extension/package-lock.json','extension/readme.md','extension/node_modules/@tiinex/native/.topics/.schemas/example.md','extension/node_modules/@tiinex/interop-openai/.topics/.entries/where/chatgpt-web/example.trace.md','extension/skills/tiinex-discovery/SKILL.md']) {
   const missing=new Map(actual);missing.delete(key);assert.throws(()=>qualifyMarketplaceContents(expected,missing),/required-file-missing|runtime-file-mismatch/);
 }
 const changed=new Map(actual);changed.set('extension/dist/extension.js',Buffer.from('other build'));assert.throws(()=>qualifyMarketplaceContents(expected,changed),/runtime-file-mismatch/);

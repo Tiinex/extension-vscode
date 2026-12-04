@@ -2,7 +2,12 @@
 
 All notable user-visible changes to Tiinex for VS Code are documented here.
 
-## Unreleased
+## 0.1.8
+
+- Ship the published Interop OpenAI content package so ChatGPT Web is available in Guided Entry and Guided Handoff outside the Tiinex development checkout.
+- Require the installed and carrier-recovered ChatGPT Web Target to qualify through Core during the Marketplace first-use gate.
+
+## 0.1.7 release preparation
 
 ### Fixed
 

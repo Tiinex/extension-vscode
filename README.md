@@ -6,7 +6,7 @@ Tiinex is a free, open-source extension for preserving project context, reviewin
 
 Use Tiinex to move between sessions, hand work to a collaborator, or review changes before integrating them into your local project. You remain in control of what is shared and what is applied.
 
-[Getting started](#quick-start) · [Features](#features) · [Requirements](#requirements) · [Known limitations](#known-limitations) · [Support](#support-and-contributing)
+[Getting started](#quick-start) · [Features](#features) · [Requirements](#requirements) · [Known limitations](#known-limitations) · [Support](#support-and-contributing) · [Support development](#support-development)
 
 ## Why Tiinex?
 
@@ -155,6 +155,12 @@ Tiinex is an early MVP. The extension supports explicit operator workflows, but 
 Report issues or request improvements at the [Tiinex VS Code issue tracker](https://github.com/Tiinex/extension-vscode/issues). Include your VS Code version, OS, extension version, steps to reproduce and the visible finding. See [SUPPORT.md](SUPPORT.md) before sharing any package or private material.
 
 Tiinex is open source and welcomes feedback and contributions. See the [extension repository](https://github.com/Tiinex/extension-vscode) and [Tiinex organization](https://github.com/Tiinex) for the source and related projects.
+
+### Support development
+
+Tiinex is free and open source. If it helps you preserve context and keep work moving between sessions, you can support its continued development and maintenance with a voluntary contribution on Ko-fi. Contributions are appreciated, but never required to use the extension.
+
+**[Support Tiinex on Ko-fi](https://ko-fi.com/tiinusen)**
 
 For maintainers, build and qualify from the required clean dependency composition (`npm ci`, then `npm run release:check`); the release process linked above distinguishes development smoke artifacts from Marketplace candidates.
 
