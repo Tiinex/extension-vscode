@@ -1,4 +1,4 @@
-import { access, mkdir, readFile, readdir, writeFile } from 'node:fs/promises';
+import { access, mkdir, readFile, readdir, realpath, writeFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import process from 'node:process';
@@ -27,6 +27,7 @@ function normalizeState(value = {}) {
     mode,
     coreRoot: String(value.coreRoot || '../core'),
     installedCoreVersion: String(value.installedCoreVersion || ''),
+    installedPackages: Array.isArray(value.installedPackages) ? value.installedPackages : [],
     packages: Array.isArray(value.packages) ? value.packages.map(normalizePackageRecord).filter((item) => item.name) : [],
     contentPackages: Array.isArray(value.contentPackages) ? value.contentPackages.map(normalizePackageRecord).filter((item) => item.name) : []
   };
@@ -65,15 +66,21 @@ ${String(result.stderr || '')}`;
   return result.code !== 0 && (/\bE404\b/i.test(text) || /404\s+Not\s+Found/i.test(text) || /is not in this registry/i.test(text));
 }
 
-async function latestContentAvailability(records = []) {
+async function latestContentAvailability(records = [], requiredRecords = []) {
+  const required = new Set(requiredRecords.map(item => item.name));
+  const byName = new Map([...requiredRecords, ...records].map(item => [item.name, item]));
   const published = [];
   const unavailable = [];
-  for (const record of records) {
-    const result = await npmCapture(['view', `${record.name}@latest`, 'version', '--json']);
-    if (result.code === 0) { published.push(record); continue; }
-    if (npmNotFound(result)) { unavailable.push(record); continue; }
+  for (const record of byName.values()) {
+    const result = await npmCapture(['view', `${record.name}@latest`, 'version', '--json', '--prefer-online']);
+    if (result.code === 0) {
+      const version = dryRun ? 'latest' : JSON.parse(result.stdout);
+      if (typeof version !== 'string' || !version.trim()) throw new Error(`Tiinex latest version unresolved: ${record.name}`);
+      published.push({ ...record, version }); continue;
+    }
+    if (npmNotFound(result) && !required.has(record.name)) { unavailable.push(record); continue; }
     const detail = String(result.stderr || result.stdout || '').trim() || `npm exited ${result.code}`;
-    throw new Error(`Tiinex latest content-source lookup failed for ${record.name}: ${detail}`);
+    throw new Error(`Tiinex latest package lookup failed for ${record.name}: ${detail}`);
   }
   return { published, unavailable };
 }
@@ -133,12 +140,12 @@ function relativeRoot(value) {
   return relative || '.';
 }
 function localSpec(record) { return `file:${record.root}`; }
-function latestSpec(record) { return `${record.name}@latest`; }
+function latestSpec(record) { return `${record.name}@${record.version || 'latest'}`; }
 
-async function installSpecs(specs) {
+async function installSpecs(specs, preferOnline = false) {
   const unique = [...new Set(specs.filter(Boolean))];
   if (!unique.length) return;
-  await npm(['install', '--no-save', '--package-lock=false', '--install-links', ...unique]);
+  await npm(['install', '--no-save', '--package-lock=false', '--install-links', ...(preferOnline ? ['--prefer-online'] : []), ...unique]);
 }
 
 async function uninstallPackages(names) {
@@ -148,23 +155,39 @@ async function uninstallPackages(names) {
 }
 
 async function installLatestComposition(current, availability = null) {
-  const content = availability || await latestContentAvailability(current.contentPackages || []);
-  const required = new Set((current.packages || []).map(item => item.name));
-  await uninstallPackages(content.unavailable.filter(item => !required.has(item.name)).map(item => item.name));
-  // One transaction: a later no-save install must not re-resolve Core against the old lock.
-  await installSpecs([...(current.packages || []), ...content.published].map(latestSpec));
-  await recordLatestInstallation(current);
-  console.log(`Latest content sources installed: ${content.published.map((item) => item.name).join(', ') || '(none)'}`);
-  if (content.unavailable.length) console.log(`Unpublished latest content sources omitted: ${content.unavailable.map((item) => item.name).join(', ')}`);
+  const content = availability || await latestContentAvailability(current.contentPackages || [], current.packages || []);
+  await uninstallPackages(content.unavailable.map(item => item.name));
+  // Resolve the registry tag once, install the exact versions in one transaction,
+  // then prove the installed composition. No preliminary install of stale pins.
+  await installSpecs(content.published.map(latestSpec), true);
+  await recordLatestInstallation(current, content.published);
+  console.log(`Latest packages installed: ${content.published.map(item => `${item.name}@${item.version}`).join(', ') || '(none)'}`);
+  if (content.unavailable.length) console.log(`Unpublished optional content sources omitted: ${content.unavailable.map((item) => item.name).join(', ')}`);
   return content;
 }
-async function recordLatestInstallation(current) {
+async function recordLatestInstallation(current, expected) {
   if (dryRun) return save(current);
-  const installed = await readJson(path.join(root, "node_modules", "@tiinex", "core", "package.json"));
-  if (installed.name !== "@tiinex/core" || !installed.version) throw new Error("tiinex.core-mode.latest-install-unqualified");
-  return save({ ...current, installedCoreVersion: installed.version });
+  const physicalRoot = await realpath(root);
+  const installedPackages = [];
+  for (const item of expected) {
+    const directory = path.join(physicalRoot, 'node_modules', ...item.name.split('/'));
+    const installed = await readJson(path.join(directory, 'package.json'));
+    if (path.relative(directory, await realpath(directory)) || installed.name !== item.name || installed.version !== item.version) {
+      throw new Error(`tiinex.core-mode.latest-install-unqualified:${item.name}: expected ${item.version}; installed ${installed.version || 'unknown'}`);
+    }
+    installedPackages.push({ name: installed.name, version: installed.version, sourceCommit: installed.tiinexRelease?.sourceCommit || installed.gitHead || '' });
+  }
+  const core = installedPackages.find(item => item.name === '@tiinex/core');
+  if (!core) throw new Error('tiinex.core-mode.latest-core-required');
+  const result = await save({ ...current, installedCoreVersion: core.version, installedPackages });
+  console.log(JSON.stringify({ mode: current.mode, installedPackages }, null, 2));
+  return result;
 }
 async function installForMode(current) {
+  if (current.mode === 'all-latest') { await installLatestComposition(current); return; }
+  if (current.mode === 'core-latest') {
+    await installLatestComposition(current, await latestContentAvailability([], [{ name: '@tiinex/core' }])); return;
+  }
   await npm(['install']);
   if (current.mode === 'local') {
     await npm(['pack', '--dry-run', current.coreRoot || '../core']);
@@ -173,13 +196,6 @@ async function installForMode(current) {
   }
   if (current.mode === 'all-local') {
     await installSpecs([...current.packages, ...current.contentPackages].map(localSpec));
-    return;
-  }
-  if (current.mode === 'all-latest') {
-    await installLatestComposition(current);
-  } else if (current.mode === 'core-latest') {
-    await installSpecs(['@tiinex/core@latest']);
-    await recordLatestInstallation(current);
   }
 }
 
@@ -190,9 +206,8 @@ async function switchCoreLocal() {
   console.log('Tiinex Core mode: local');
 }
 async function switchCorePublished() {
-  const next = await save({ mode: 'core-latest', coreRoot: '../core' });
-  await installSpecs(['@tiinex/core@latest']);
-  await recordLatestInstallation(next);
+  const next = normalizeState({ mode: 'core-latest', coreRoot: '../core' });
+  await installLatestComposition(next, await latestContentAvailability([], [{ name: '@tiinex/core' }]));
   console.log('Tiinex Core mode: core-latest (development)');
 }
 async function switchAll(mode) {
@@ -206,11 +221,13 @@ async function switchAll(mode) {
     const missing = plan.packages.filter((item) => !item.root).map((item) => item.name);
     if (missing.length) throw new Error(`Tiinex local dependencies missing sibling checkout: ${missing.join(', ')}`);
   }
-  const availability = mode === 'all-latest' ? await latestContentAvailability(plan.contentPackages) : null;
-  const next = await save({ mode, coreRoot: plan.packages.find((item) => item.name === '@tiinex/core')?.root || '../core', ...plan });
-  await npm(['install']);
-  if (mode === 'all-local') await installSpecs([...next.packages, ...next.contentPackages].map(localSpec));
-  else await installLatestComposition(next, availability);
+  const availability = mode === 'all-latest' ? await latestContentAvailability(plan.contentPackages, plan.packages) : null;
+  const next = normalizeState({ mode, coreRoot: plan.packages.find((item) => item.name === '@tiinex/core')?.root || '../core', ...plan });
+  if (mode === 'all-local') {
+    await npm(['install']);
+    await installSpecs([...next.packages, ...next.contentPackages].map(localSpec));
+    await save(next);
+  } else await installLatestComposition(next, availability);
   console.log(`Tiinex dependency mode: ${mode}`);
   console.log(`Packages: ${next.packages.map((item) => item.name).join(', ') || '(none)'}`);
   console.log(`${mode === 'all-latest' ? 'Registered content sources' : 'Content sources'}: ${next.contentPackages.map((item) => item.name).join(', ') || '(none)'}`);

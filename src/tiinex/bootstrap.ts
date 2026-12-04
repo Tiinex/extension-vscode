@@ -46,6 +46,25 @@ async function dependencyModeRuntime(extensionPath: string): Promise<{ mode: str
   const all = mode === 'all-local' || mode === 'all-latest';
   const coreRoot = local && state?.coreRoot ? path.resolve(checkoutRoot, String(state.coreRoot)) : '';
   const contentRoots: string[] = [];
+  // The host selects package coordinates, Core qualifies their registered
+  // content. A published dependency remains selected even when an open Docs
+  // Workspace supplies schemas: ambient roots must not mask installed Native.
+  if (!local) {
+    const manifest = JSON.parse(await readFile(path.join(checkoutRoot, 'package.json'), 'utf8'));
+    for (const name of Object.keys(manifest.dependencies || {})) {
+      if (name === '@tiinex/core') continue;
+      try {
+        const target = path.dirname(require.resolve(`${name}/package.json`, { paths: [checkoutRoot] }));
+        const installed = JSON.parse(await readFile(path.join(target, 'package.json'), 'utf8'));
+        if (installed.name !== name) throw new Error(`tiinex.content-package.name-mismatch:${name}`);
+        if (installed.tiinex?.contentSource && typeof installed.tiinex.contentSource === 'object') contentRoots.push(target);
+      } catch (error) {
+        // Missing optional discovery material is not a license to substitute
+        // an open sibling. Core will report the unqualified composition.
+        if ((error as NodeJS.ErrnoException).code !== 'MODULE_NOT_FOUND' && (error as NodeJS.ErrnoException).code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED') throw error;
+      }
+    }
+  }
   if (all) {
     for (const item of state?.contentPackages || []) {
       const name = String(item?.name || '').trim();
@@ -58,7 +77,7 @@ async function dependencyModeRuntime(extensionPath: string): Promise<{ mode: str
       catch { /* Dependency-mode state is advisory until npm install materializes the selected package. */ }
     }
   }
-  return { mode, coreRoot, contentRoots: normalizeContentRoots(contentRoots) };
+  return { mode, coreRoot, contentRoots: await uniquePhysicalRoots(contentRoots) };
 }
 
 /**
@@ -201,7 +220,21 @@ async function uniquePhysicalRoots(values: readonly string[] = []): Promise<stri
 
 async function hostContentRoots(extensionPath: string, candidateRoots: readonly string[] = [], selectedSource = false): Promise<string[]> {
   const mode = await dependencyModeRuntime(extensionPath);
-  const roots = await uniquePhysicalRoots([...candidateRoots, ...mode.contentRoots]);
+  const explicitRoots = await uniquePhysicalRoots(candidateRoots);
+  const explicitNames = new Set<string>();
+  if (selectedSource) for (const root of explicitRoots) {
+    try { const manifest = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8')); if (manifest.name) explicitNames.add(String(manifest.name)); }
+    catch { /* ordinary Workspace */ }
+  }
+  const compositionRoots: string[] = [];
+  for (const root of mode.contentRoots) {
+    if (selectedSource) {
+      try { const manifest = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8')); if (explicitNames.has(String(manifest.name))) continue; }
+      catch { /* Core will qualify explicit material */ }
+    }
+    compositionRoots.push(root);
+  }
+  const roots = await uniquePhysicalRoots([...explicitRoots, ...compositionRoots]);
   const content: string[] = [];
   const published = !selectedSource && mode.mode !== 'local' && mode.mode !== 'all-local';
   const installedRoots = new Map<string, string>();
