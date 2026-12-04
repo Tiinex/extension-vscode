@@ -4,22 +4,19 @@ This document describes the release boundary for `tiinex-vscode`. It does not co
 
 ## Local release gate
 
-First resolve the first-party Native content dependency from the actual npm registry if it has not yet been locked in this checkout. The command records the registry-resolved exact version and integrity in both package files. Review and commit that dependency delta together with the release revision; never substitute a locally packed development package for the published dependency.
+Before the local release gate, publish the reviewed Core revision through its own npm workflow. If the reviewed Native revision has not been published, publish it through Native's own workflow too. Check the actual release receipts. The sibling `core` and `native` repositories must have their reviewed source committed; this is a source-to-publication acceptance boundary, not a local link mode.
+
+From the extension checkout with Node.js 22.14+:
 
 ```bash
 npm run release:dependencies
-```
-
-This is a release-preparation step, not a command to repeat on every build. The current Core pin must be retained unless a verified compatibility issue requires an explicitly reviewed change. An unavailable or incompatible Native publication blocks release.
-
-From the resulting clean checkout with Node.js 22.14+ and the qualified Core/Native/Docs/Interop development fixtures required by the existing integration tests:
-
-```bash
-npm ci
 npm run release:check
+npm run test:transition-roundtrip
 ```
 
-`release:check` runs the static metadata/lock audit, the existing validation suite, and finally `vsix:release` against the actual installed published Core. Fixture-based tests do not establish registry-package compatibility.
+`release:dependencies` qualifies each declared first-party production dependency against real registry metadata for the exact reviewed sibling Git revision. It resolves both package files in isolation before updating them with exact versions and registry integrity, performs a clean install, and selects published mode. Review and commit the resulting dependency delta before releasing. If the registry is stale, a source commit is uncommitted, or a development placeholder is published, the command blocks rather than substituting local bytes or guessing a new pin. Do not use `all-local` or `all-latest` mode to qualify a release.
+
+`release:check` runs the static metadata/lock audit, verifies the clean registry-backed installation and its Core ABI, runs the validation suite without local dependency substitutions or ambient content overrides, and finally runs `vsix:release` against the actual installed published composition. The separate transition-roundtrip uses the qualified local Core/Native/Docs fixtures. A development fixture pass does not establish registry-package compatibility.
 
 `vsix:release` now also exercises a truly isolated extracted-package first-use: Core binding, read-only agent ABI, initialization of a disposable local Workspace, pointerless manufacture, reorientation from the generated carrier's own bootstrap, and byte-identical recovery of the original work file and Workspace record. There are no sibling-source or test-content environment overrides in this probe. It does not replace the human installed VS Code acceptance.
 

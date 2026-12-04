@@ -10,12 +10,12 @@ import { alphabeticalWorkspaceIds, artifactFeedTime, artifactsByModifiedNewest, 
 import { preferredRepositoryParent } from './core/receiveUx';
 import { qualifiedRoutes, QualifiedRouteReceipt, receivedHandoffContext, receivedGroundingProjection } from './core/receivedHandoff';
 import { mergeTransportRouteSelection, selectedTransportRouteIds, StoredTransportQueueItem, transportPrepared, transportPreparedKey, TransportPreparedRecord } from './core/transportQueue';
-import { loadPartyAuthoringReferenceChoicesForSources, loadHandoffRouteChoicesForSource, loadLocalWorkspaceChoices, loadIncomingLocalWorkspaceChoices, loadQualifiedLocalWorkspaceChoices, clearPackageBuilderDiscoveryCache, buildHandoffPackageFromForm, announceBuiltCarrier, routeChoiceKeyForHandoff, IncomingPackageWorkspaceSource, PackageWorkspaceChoice, PackageWorkspaceSourceOverride, PackageRouteRouting, PackageParticipantProjection, PackageParticipantRole, projectHandoffPackageParticipants, qualifyLocalWorkspaceChoice } from './packageBuilder';
+import { loadHandoffRouteChoicesForSource, loadLocalWorkspaceChoices, loadIncomingLocalWorkspaceChoices, loadQualifiedLocalWorkspaceChoices, clearPackageBuilderDiscoveryCache, buildHandoffPackageFromForm, announceBuiltCarrier, routeChoiceKeyForHandoff, IncomingPackageWorkspaceSource, PackageWorkspaceChoice, PackageWorkspaceSourceOverride, PackageRouteRouting, PackageParticipantProjection, PackageParticipantRole, projectHandoffPackageParticipants, qualifyLocalWorkspaceChoice } from './packageBuilder';
 import { applyExactHandoffEndpointSelection, applyHandoffEndpointAuthoringSelection } from './core/handoffEndpointSelection';
 import { ArtifactAuthoringCatalog, ArtifactDraftParent, clearArtifactAuthoringCaches, loadArtifactAuthoringCatalog, invalidateArtifactAuthoringCatalog, loadArtifactAuthoringModel, prepareArtifactDraft, PreparedArtifactDraft, qualifyArtifactDraftParent, qualifyPinnedHistoricalEvidenceParent, qualifyExistingHandoff, writePreparedArtifactDraft } from './authoring';
 import { initializeWorkspaceDirectory } from './workspaceInitialization';
 
-import { compareIncomingWorkspaceToLocal, groundPackageForReview, GroundingResult, orientPackage, prepareBundledRuntime, prepareHostCoreRuntime, preparePackageRuntimeWithRecovery, projectHandoffCarrierMajorFrontier, projectHandoffCarrierMajorAllocation, projectHandoffCarrierTransportName, manufactureHandoffPackage, projectPackageTransport, projectTransportCompletion, TransportCompletionReceipt, projectWorkspaceCarrierEntry, projectTransitionNeighborhood, selectedBootstrapContentRoots } from './tiinex/bootstrap';
+import { compareIncomingWorkspaceToLocal, groundPackageForReview, GroundingResult, orientPackage, prepareBundledRuntime, prepareHostCoreRuntime, preparePackageRuntimeWithRecovery, projectHandoffCarrierMajorFrontier, projectHandoffCarrierMajorAllocation, projectHandoffCarrierTransportName, manufactureHandoffPackage, projectPackageTransport, projectTransportCompletion, TransportCompletionReceipt, projectWorkspaceCarrierEntry, projectWorkspacePartyCatalog, WorkspacePartyCatalogRequest, WorkspacePartyCatalogResult, projectTransitionNeighborhood, selectedBootstrapContentRoots } from './tiinex/bootstrap';
 import { applyIncomingWorkspaces, IncomingApplyStrategy } from './incomingApply';
 import { detectOutgoingSourcePreset, operatorMatchedWorkspaceIds, OUTGOING_SOURCE_PRESET_MODES, outgoingSourcePresetLabel, OutgoingSourcePresetMode, projectOutgoingSourcePreset, resolveExclusiveWorkspaceSourceSelection, resolvePrioritizedWorkspaceDuplicates } from './core/sourceSelection';
 import { comparePackageRecency, rootOutgoingLabel, rootOutgoingPrefix } from './core/outgoingUx';
@@ -713,19 +713,16 @@ export class TiinexOperatorTrees implements vscode.Disposable {
       .filter(Boolean);
     const needsPartyReferences = affordances.some((item: any) => artifactAuthoringCandidateCapability(item.affordance?.candidateSource) === 'party-reference');
     let endpoints: Array<{ label: string; authoringLabel: string; kind: 'role' | 'party' | 'unknown'; reference: string; workspaceId: string; path: string; schemaId: string; qualification: string }> = [];
-    let endpointWorkspaces: PackageWorkspaceChoice[] = [];
+    let endpointWorkspaces: Array<{ workspaceId: string; title?: string }> = [];
     if (needsPartyReferences) {
       // Party-reference authoring is Workspace-discovered identity/Role material,
       // not an Outgoing-source subset. Core owns current Role leaf / Identity
       // qualification; VS Code only supplies the same Workspace presentation used
       // by Outgoing and groups the already-qualified candidates for readability.
-      const localChoices = await this.localWorkspaceChoices();
-      endpointWorkspaces = localChoices;
-      const sources = localChoices.length
-        ? localChoices.map((choice) => ({ workspaceId: choice.workspaceId, root: choice.root }))
-        : (sourceRoots.length ? sourceRoots : [{ workspaceId: workspace.workspaceId, root: workspace.root }]);
-      endpoints = (await loadPartyAuthoringReferenceChoicesForSources(this.extensionPath, sources))
-        .map((item) => ({ label: item.label, authoringLabel: item.authoringLabel || item.label, kind: item.kind, reference: item.reference || '', workspaceId: item.workspaceId, path: item.artifactPath, schemaId: item.schemaId, qualification: item.qualification }));
+      const catalog = await this.outgoingPartyCatalog(true, { workspaceId: workspace.workspaceId, root: workspace.stagedRoot || workspace.root || sourceRoots.find(source => source.workspaceId === workspace.workspaceId)?.root || '' });
+      endpointWorkspaces = catalog.workspaces;
+      endpoints = catalog.endpointCandidates
+        .map(item => ({ label: item.label, authoringLabel: item.authoringLabel || item.label, kind: item.kind, reference: item.reference || '', workspaceId: item.workspaceId, path: item.artifactPath, schemaId: item.schemaId, qualification: item.qualification }));
     }
     const modelFields = new Map<string, { required: boolean; allowedValues: string[] }>();
     for (const section of model?.sections || []) for (const field of section.fields || []) {
@@ -1654,32 +1651,21 @@ export class TiinexOperatorTrees implements vscode.Disposable {
         if (targetSelection.targetKind.toLocaleLowerCase() !== 'none' && targetSelection.targetEntryId.toLocaleUpperCase() !== 'NONE') targetEntryId = targetSelection.targetEntryId;
       }
 
-      let candidates: Array<{ label: string; authoringLabel?: string; kind: 'role'; reference: string; workspaceId: string; path: string; root: string }> = [];
-      let roleWorkspaces: PackageWorkspaceChoice[] = [];
-      try {
-        roleWorkspaces = await this.localWorkspaceChoices();
-        const rootsByWorkspace = new Map(roleWorkspaces.map((choice) => [choice.workspaceId, choice.root]));
-        const projected = await loadPartyAuthoringReferenceChoicesForSources(
-          this.extensionPath,
-          roleWorkspaces.map((choice) => ({ workspaceId: choice.workspaceId, root: choice.root })),
-          true
-        );
-        candidates = projected
-          .filter((candidate) => candidate.kind === 'role' && candidate.workspaceId && candidate.artifactPath)
-          .map((candidate) => ({
-            label: candidate.label,
-            authoringLabel: candidate.authoringLabel || candidate.label,
-            kind: 'role' as const,
-            reference: String(candidate.reference || `${candidate.workspaceId}::${candidate.artifactPath}`),
-            workspaceId: candidate.workspaceId,
-            path: candidate.artifactPath,
-            root: rootsByWorkspace.get(candidate.workspaceId) || ''
-          }))
-          .filter((candidate) => candidate.label && candidate.workspaceId && candidate.path && candidate.root);
-      } catch {
-        candidates = [];
-        roleWorkspaces = [];
-      }
+      const partyCatalog = await this.qualifiedPartyCatalog(runtime, {
+        localSources: roots.map(root => ({ root })),
+        carrierSources: [{ packagePath: item.packagePath }]
+      });
+      const roleWorkspaces = partyCatalog.workspaces;
+      const candidates = partyCatalog.roleCandidates.map(candidate => ({
+        label: candidate.label,
+        authoringLabel: candidate.authoringLabel || candidate.label,
+        kind: 'role' as const,
+        reference: candidate.reference,
+        workspaceId: candidate.workspaceId,
+        path: candidate.artifactPath,
+        root: candidate.sourceKind === 'local' ? candidate.sourceCoordinate : '',
+        sourceKind: candidate.sourceKind
+      }));
 
       const primaryRoleGroups = groupPartyReferenceCandidates(candidates, roleWorkspaces);
       const primaryItems: Array<vscode.QuickPickItem & { candidate: typeof candidates[number] | null }> = [
@@ -1769,6 +1755,7 @@ export class TiinexOperatorTrees implements vscode.Disposable {
           if (!key || pinnedByIdentity.has(key)) continue;
           const candidate = candidates.find((item) => roleCandidateKey(item) === key);
           if (!candidate) throw new Error(`tiinex.transport.guided-entry.role-candidate-unavailable:${role.label}`);
+          if (candidate.sourceKind !== 'local' || !candidate.root) continue;
           const reference = await qualifiedGitHubBlobReference(candidate.root, candidate.path);
           pinnedByIdentity.set(key, reference);
         }
@@ -4062,28 +4049,44 @@ Tiinex will open a dedicated temporary multi-root workspace in a new VS Code win
     };
   }
 
+  private async qualifiedPartyCatalog(runtime: Awaited<ReturnType<typeof prepareBundledRuntime>>, request: WorkspacePartyCatalogRequest): Promise<WorkspacePartyCatalogResult> {
+    const catalog = await projectWorkspacePartyCatalog(runtime, request);
+    const findings = (catalog.findings || []).map(item => `${item.code || 'finding'}: ${item.message || ''}${item.context ? ` · ${JSON.stringify(item.context)}` : ''}`).join('\n');
+    if (catalog.status !== 'ready' || !Array.isArray(catalog.roleCandidates) || !Array.isArray(catalog.endpointCandidates) || !Array.isArray(catalog.workspaces)) {
+      throw new Error(`tiinex.party-discovery.unqualified:${catalog.status || 'unavailable'}\n${findings}`);
+    }
+    if (catalog.state === 'partial-material') void vscode.window.showWarningMessage(`Tiinex Party discovery incomplete: ${findings || 'some local Workspace sources could not be qualified'}`);
+    return catalog;
+  }
+
+  private async outgoingPartyCatalog(includeEndpoints = false, authoringSource?: { workspaceId: string; root: string }): Promise<WorkspacePartyCatalogResult> {
+    const roots = (vscode.workspace.workspaceFolders || []).map(folder => folder.uri.fsPath);
+    const localSources: WorkspacePartyCatalogRequest['localSources'] = [];
+    const carrierByPath = new Map<string, string[]>();
+    for (const item of this.outgoing?.workspaces || []) {
+      const root = item.stagedRoot || item.root;
+      if (root) localSources.push({ workspaceId: item.workspaceId, root });
+      else if (item.source === 'incoming' && item.packagePath) carrierByPath.set(item.packagePath, [...(carrierByPath.get(item.packagePath) || []), item.workspaceId]);
+    }
+    if (authoringSource?.root && !localSources.some(item => item.workspaceId === authoringSource.workspaceId) && ![...carrierByPath.values()].some(ids => ids.includes(authoringSource.workspaceId))) localSources.push(authoringSource);
+    const selectedRoots = localSources.map(item => item.root);
+    for (const root of roots) if (!selectedRoots.some(selected => sameRepositoryRoot(selected, root))) localSources.push({ root });
+    const runtime = await prepareHostCoreRuntime(this.extensionPath, [...roots, ...selectedRoots], nodeExecutable());
+    try {
+      return await this.qualifiedPartyCatalog(runtime, { localSources, carrierSources: [...carrierByPath].map(([packagePath, workspaceIds]) => ({ packagePath, workspaceIds })), includeEndpoints });
+    } finally { await runtime.dispose(); }
+  }
+
   private async coreQualifiedOutgoingParticipants(workspace: OutgoingWorkspace, handoffPath: string): Promise<{ projection: PackageParticipantProjection; selections: PackageParticipantRole[] } | null> {
-    // Reuse Core's current Role-leaf authoring projection rather than the narrower
-    // exact endpoint Reference surface. A current Role may be label-only for Handoff
-    // endpoint authoring yet still be exactly requalified as package-local participant
-    // material by Workspace/path. The host supplies that Workspace-qualified identity;
-    // Core remains the semantic participant authority before Attach and again at Pack.
-    const localChoices = await this.localWorkspaceChoices();
-    const catalog = await loadPartyAuthoringReferenceChoicesForSources(
-      this.extensionPath,
-      localChoices.map((item) => ({ workspaceId: item.workspaceId, root: item.root })),
-      true
-    );
-    const candidates: PackageParticipantRole[] = catalog
-      .filter((item) => item.kind === 'role' && item.workspaceId && item.artifactPath)
-      .map((item) => ({
-        label: item.label,
-        authoringLabel: item.authoringLabel || item.label,
-        reference: String(item.reference || `${item.workspaceId}::${item.artifactPath}`),
-        workspaceId: item.workspaceId,
-        path: item.artifactPath
-      }));
-    const selections = await selectAdditionalParticipantRoles(candidates, await this.localWorkspaceChoices());
+    const catalog = await this.outgoingPartyCatalog(false, { workspaceId: workspace.workspaceId, root: workspace.stagedRoot || workspace.root });
+    const candidates: PackageParticipantRole[] = catalog.roleCandidates.map(item => ({
+      label: item.label,
+      authoringLabel: item.authoringLabel || item.label,
+      reference: item.reference,
+      workspaceId: item.workspaceId,
+      path: item.artifactPath
+    }));
+    const selections = await selectAdditionalParticipantRoles(candidates, catalog.workspaces);
     if (selections === null) return null;
     const projection = await this.projectOutgoingParticipants(workspace, handoffPath, selections);
     const accepted = await acceptCoreParticipantProjection(projection, selections);
@@ -5209,14 +5212,8 @@ The Handoff can remain schema-valid, but Core can materialize semantic endpoint 
   }
 
   private async endpointCatalog(authoringWorkspace: OutgoingWorkspace): Promise<Array<{ label: string; authoringLabel: string; kind: 'role' | 'party' | 'unknown'; reference: string; workspaceId: string; path: string; schemaId: string }>> {
-    // Endpoint semantics come only from Core. Use the same authoring-reference
-    // projection as every Role/Identity picker so historical Role parents are
-    // excluded centrally by Core. This exact-only surface is used where the host
-    // must bind a durable endpoint Reference rather than label-only assistance.
-    void authoringWorkspace;
-    const sources = (await this.localWorkspaceChoices()).map((workspace) => ({ workspaceId: workspace.workspaceId, root: workspace.root }));
-    const projected = await loadPartyAuthoringReferenceChoicesForSources(this.extensionPath, sources);
-    return projected
+    const catalog = await this.outgoingPartyCatalog(true, { workspaceId: authoringWorkspace.workspaceId, root: authoringWorkspace.stagedRoot || authoringWorkspace.root });
+    return catalog.endpointCandidates
       .filter((item) => item.qualification === 'qualified-exact' && item.reference)
       .map((item) => ({
         label: item.label,
@@ -5231,7 +5228,7 @@ The Handoff can remain schema-valid, but Core can materialize semantic endpoint 
 
   private async pickEndpoint(title: string, catalog: Array<{ label: string; authoringLabel: string; kind: 'role' | 'party' | 'unknown'; reference: string; workspaceId: string; path: string; schemaId: string }>, preferred = ''): Promise<{ label: string; authoringLabel: string; kind: 'role' | 'party' | 'unknown'; reference: string; workspaceId: string; path: string; schemaId: string } | null> {
     const preferredKey = preferred.trim().toLocaleLowerCase();
-    const workspaces = await this.localWorkspaceChoices();
+    const workspaces = this.outgoing?.workspaces.map(item => ({ workspaceId: item.workspaceId, title: item.label })) || [];
     const items: Array<vscode.QuickPickItem & { item: typeof catalog[number] | null }> = [];
     for (const group of groupPartyReferenceCandidates(catalog, workspaces)) {
       items.push({ label: group.label, kind: vscode.QuickPickItemKind.Separator, item: null });

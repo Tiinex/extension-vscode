@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import type { PackageParticipantProjection, PackageParticipantRole, PackageWorkspaceChoice } from '../packageBuilder';
+import type { PackageParticipantProjection, PackageParticipantRole } from '../packageBuilder';
 import { extensionHostAcceptanceAdditionalParticipantReferences, recordExtensionHostAcceptanceEvent } from './extensionHostAcceptance';
 import { groupPartyReferenceCandidates } from './partyReferencePresentation';
 
@@ -17,7 +17,7 @@ export function participantPresentation(projection: PackageParticipantProjection
   return { description, tooltip: projection.detail };
 }
 
-export async function selectAdditionalParticipantRoles(candidates: PackageParticipantRole[], workspaces: PackageWorkspaceChoice[] = []): Promise<PackageParticipantRole[] | null> {
+export async function selectAdditionalParticipantRoles(candidates: PackageParticipantRole[], workspaces: Array<{ workspaceId: string; title?: string }> = []): Promise<PackageParticipantRole[] | null> {
   if (!candidates.length) {
     void vscode.window.showInformationMessage('No current Role leaf is available as an additional participant. Recipient Parties such as Organizations belong in the Handoff To field; VS Code does not infer organization membership or participant authority.');
     return [];

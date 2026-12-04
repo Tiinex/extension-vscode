@@ -83,9 +83,45 @@ async function createInstalledComposition(scratch, lockedVersion, content) {
   return { installRoot, packages };
 }
 
+async function runInstalledTests(scratch, installedContentRoots) {
+  const bootstrapPath = path.join(scratch, 'runtime-content.bootstrap.mjs');
+  await writeFile(bootstrapPath, `import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+const coreRoot = ${JSON.stringify(CORE_TARGET)};
+const contentRoots = ${JSON.stringify(installedContentRoots)};
+process.env.TIINEX_CONTENT_ROOTS = contentRoots.join(path.delimiter);
+const moduleUrl = pathToFileURL(path.join(coreRoot, 'src', 'tooling', 'portable', 'adapters', 'node', 'portableRuntime.initialize.js')).href;
+const { initializePortableNodeRuntime } = await import(moduleUrl);
+const runtime = await initializePortableNodeRuntime({ runtimeRoot: coreRoot, contentRoots, discoverBundled: false, discoverInstalled: false });
+if (!['ready','qualified'].includes(runtime.status)) throw new Error('tiinex.test.runtime-bootstrap.failed:' + runtime.status + ':' + JSON.stringify(runtime.findings || []));
+`, 'utf8');
+
+  await run(process.execPath, ['--import', pathToFileURL(bootstrapPath).href, 'test/run.mjs'], ROOT);
+}
+
+// The actual release check has already installed exact registry packages via npm
+// ci. Do not touch those package directories or the dependency-mode state.
+if (process.env.TIINEX_RELEASE_CHECK === '1') {
+  const releaseScratch = await mkdtemp(path.join(os.tmpdir(), 'tiinex-published-composition-test-'));
+  try {
+    const declared = await manifest(ROOT);
+    const roots = [];
+    for (const name of Object.keys(declared.dependencies || {})) {
+      const target = path.join(ROOT,'node_modules',...name.split('/'));
+      const installed = await manifest(target);
+      if (installed.name !== name || installed.version !== declared.dependencies[name]) throw Error(`tiinex.release.test-package-binding-mismatch:${name}`);
+      if (name !== '@tiinex/core') roots.push(target);
+    }
+    console.log('Tiinex release tests: exact installed composition; no development substitution.');
+    await runInstalledTests(releaseScratch, roots);
+  } finally { await rm(releaseScratch,{recursive:true,force:true}); }
+  process.exit(0);
+}
+
 const scratch = await mkdtemp(path.join(os.tmpdir(), 'tiinex-installed-composition-test-'));
 const backups = new Map();
 let hadMode = false;
+let modeCaptured = false;
 const modeBackup = path.join(scratch, 'dependency-mode.json');
 try {
   const coreManifest = await manifest(CORE_ROOT);
@@ -107,6 +143,7 @@ try {
 
   hadMode = await exists(MODE_PATH);
   if (hadMode) await cp(MODE_PATH, modeBackup);
+  modeCaptured = true;
   await mkdir(path.dirname(MODE_PATH), { recursive: true });
   await writeFile(MODE_PATH, `${JSON.stringify({
     mode: 'all-latest', coreRoot: '../core',
@@ -114,20 +151,8 @@ try {
   }, null, 2)}\n`, 'utf8');
 
   const installedContentRoots = content.map((item) => path.join(ROOT, 'node_modules', ...item.name.split('/')));
-  const bootstrapPath = path.join(scratch, 'runtime-content.bootstrap.mjs');
-  await writeFile(bootstrapPath, `import path from 'node:path';
-import { pathToFileURL } from 'node:url';
-const coreRoot = ${JSON.stringify(CORE_TARGET)};
-const contentRoots = ${JSON.stringify(installedContentRoots)};
-process.env.TIINEX_CONTENT_ROOTS = contentRoots.join(path.delimiter);
-const moduleUrl = pathToFileURL(path.join(coreRoot, 'src', 'tooling', 'portable', 'adapters', 'node', 'portableRuntime.initialize.js')).href;
-const { initializePortableNodeRuntime } = await import(moduleUrl);
-const runtime = await initializePortableNodeRuntime({ runtimeRoot: coreRoot, contentRoots, discoverBundled: false, discoverInstalled: false });
-if (!['ready','qualified'].includes(runtime.status)) throw new Error('tiinex.test.runtime-bootstrap.failed:' + runtime.status + ':' + JSON.stringify(runtime.findings || []));
-`, 'utf8');
-
-  console.log(`Tiinex test composition: local Core packed as lockfile ${lockedVersion}; content sources installed through local npm tarballs: ${content.map((item) => item.name).join(', ') || '(none)'}.`);
-  await run(process.execPath, ['--import', pathToFileURL(bootstrapPath).href, 'test/run.mjs'], ROOT);
+  console.log(`Tiinex development test composition: local Core packed as lockfile ${lockedVersion}; content sources installed through local npm tarballs: ${content.map((item) => item.name).join(', ') || '(none)'}. This is not a registry-release test.`);
+  await runInstalledTests(scratch, installedContentRoots);
 } finally {
   for (const { target, backup, had } of backups.values()) {
     await rm(target, { recursive: true, force: true });
@@ -136,10 +161,12 @@ if (!['ready','qualified'].includes(runtime.status)) throw new Error('tiinex.tes
       await cp(backup, target, { recursive: true });
     }
   }
-  await rm(MODE_PATH, { force: true });
-  if (hadMode) {
-    await mkdir(path.dirname(MODE_PATH), { recursive: true });
-    await cp(modeBackup, MODE_PATH);
+  if (modeCaptured) {
+    await rm(MODE_PATH, { force: true });
+    if (hadMode) {
+      await mkdir(path.dirname(MODE_PATH), { recursive: true });
+      await cp(modeBackup, MODE_PATH);
+    }
   }
   await rm(scratch, { recursive: true, force: true });
 }

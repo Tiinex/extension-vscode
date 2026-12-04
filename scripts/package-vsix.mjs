@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
-import { mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, rm, stat, writeFile, realpath, lstat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import { collectVscodeSkillEntries } from './skill-packaging.mjs';
 import { qualifyVsixReleaseCoreBinding } from './vsix-release-policy.mjs';
 import { qualifyCoreAgentAbi } from './vsix-core-abi.mjs';
-import { resolveContentPackages } from './vsix-release-content.mjs';
+import { resolveContentPackages, qualifyReleaseContentLock } from './vsix-release-content.mjs';
 import { verifyVsixFirstUse } from './vsix-first-use.mjs';
 import { npmInvocation } from './npm-invocation.mjs';
 
@@ -45,7 +45,14 @@ catch(error) { throw new Error(`tiinex.vsix.core-agent-abi.unqualified:${String(
 const packagedManifest = structuredClone(packageJson);
 const lockBytes = await readFile(path.join(ROOT, 'package-lock.json'));
 const packagedLock = JSON.parse(lockBytes.toString('utf8'));
-if (binding.bindingMode === 'sibling-source') {
+if (releaseQualification.releaseQualified) {
+  qualifyReleaseContentLock(packageJson, packagedLock, CORE_NAME);
+  const expectedCoreRoot = path.join(await realpath(ROOT), 'node_modules', '@tiinex', 'core');
+  if ((await lstat(coreRoot)).isSymbolicLink() || path.relative(expectedCoreRoot, await realpath(coreRoot)))
+    throw new Error('tiinex.vsix.release.external-core-binding');
+}
+const developmentBinding = binding.bindingMode === 'sibling-source' || binding.bindingMode === 'installed-development';
+if (developmentBinding) {
   packagedManifest.dependencies = { ...(packagedManifest.dependencies || {}), [CORE_NAME]: corePackage.version };
   if (!packagedLock.packages?.['']) throw new Error('tiinex.vsix.lock-root-missing');
   packagedLock.packages[''].dependencies = { ...(packagedLock.packages[''].dependencies || {}), [CORE_NAME]: corePackage.version };
@@ -55,7 +62,7 @@ if (binding.bindingMode === 'sibling-source') {
 const files = [];
 for (const relative of ['LICENSE', 'NOTICE', 'README.md', 'CHANGELOG.md', 'SUPPORT.md']) files.push([`extension/${relative}`, await readFile(path.join(ROOT, relative))]);
 files.push(['extension/package.json', Buffer.from(`${JSON.stringify(packagedManifest, null, 2)}\n`, 'utf8')]);
-files.push(['extension/package-lock.json', binding.bindingMode === 'sibling-source' ? Buffer.from(`${JSON.stringify(packagedLock, null, 2)}\n`, 'utf8') : lockBytes]);
+files.push(['extension/package-lock.json', developmentBinding ? Buffer.from(`${JSON.stringify(packagedLock, null, 2)}\n`, 'utf8') : lockBytes]);
 for (const relative of await walk(path.join(ROOT, 'dist'))) {
   if (relative.endsWith('.vsix') || relative.endsWith('.map')) continue;
   files.push([`extension/dist/${relative}`, await readFile(path.join(ROOT, 'dist', relative))]);
@@ -104,8 +111,8 @@ console.log(JSON.stringify({
     package: CORE_NAME,
     version: corePackage.version,
     bindingMode: binding.bindingMode,
-    declaredRange: binding.bindingMode === 'sibling-source' ? corePackage.version : declaredCoreRange,
-    lockedVersion: binding.bindingMode === 'sibling-source' ? corePackage.version : lockedCoreVersion,
+    declaredRange: developmentBinding ? corePackage.version : declaredCoreRange,
+    lockedVersion: developmentBinding ? corePackage.version : lockedCoreVersion,
     portableEntrypoint: coreEntrypointRelative,
     files: coreRepresentation.files,
     bytes: coreRepresentation.bytes,

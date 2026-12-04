@@ -125,3 +125,27 @@ try {
   assert.match(deferred, /import\(pathToFileURL\(path\.resolve\(/);
 } finally { await rm(esmScratch, { recursive: true, force: true }); }
 console.log('PASS ESM preload and dynamic import use encoded file URLs, including Windows drive paths');
+
+// Release dependency refresh is source-bound and registry-backed. Both pins are
+// selected before npm may write a new lock; a stale/latest placeholder is not a
+// candidate and a local integrity fixture cannot be substituted in the lock.
+const { qualifyReleaseDependencyMetadata, qualifyResolvedReleaseLock } = await import('../scripts/release-dependencies.mjs');
+const sourceCommit='a'.repeat(40), recoveryVersion='0.58.0', coreName='@tiinex/core';
+const registryCore={name:coreName,version:recoveryVersion,gitHead:sourceCommit,tiinexRelease:{sourceCommit},dist:{integrity:nativeRecord.integrity,tarball:`https://registry.npmjs.org/@tiinex/core/-/core-${recoveryVersion}.tgz`}};
+const qualifiedCore=qualifyReleaseDependencyMetadata(coreName,registryCore,sourceCommit);
+assert.equal(qualifiedCore.version,recoveryVersion);
+for(const bad of [{...registryCore,version:'999.0.0'},{...registryCore,version:'0.58.0-rc.1'},{...registryCore,gitHead:'b'.repeat(40)},{...registryCore,tiinexRelease:{sourceCommit:'b'.repeat(40)}},{...registryCore,dist:{...registryCore.dist,integrity:'sha512-Zml4dHVyZQ=='}},{...registryCore,dist:{...registryCore.dist,tarball:'file:../core'}}])assert.throws(()=>qualifyReleaseDependencyMetadata(coreName,bad,sourceCommit),/tiinex.release.dependencies/);
+const coreManifest={dependencies:{[coreName]:recoveryVersion}};
+const coreRecord={version:recoveryVersion,resolved:qualifiedCore.tarball,integrity:qualifiedCore.integrity};
+const coreLock={packages:{'':{dependencies:{[coreName]:recoveryVersion}},[`node_modules/${coreName}`]:coreRecord}};
+assert.doesNotThrow(()=>qualifyResolvedReleaseLock(coreManifest,coreLock,[qualifiedCore]));
+assert.throws(()=>qualifyResolvedReleaseLock(coreManifest,{packages:{...coreLock.packages,[`node_modules/${coreName}`]:{...coreRecord,integrity:'sha512-'+Buffer.alloc(64,2).toString('base64')}}},[qualifiedCore]),/resolved-lock-drift/);
+const releaseValidation=await readFile(path.join(root,'scripts/release-validation.mjs'),'utf8');
+assert.match(releaseValidation,/development-mode-active/);
+assert.match(releaseValidation,/npm\(\['ci','--ignore-scripts'/);
+assert.match(releaseValidation,/env\.TIINEX_RELEASE_CHECK='1'/);
+const fixtureRunner=await readFile(path.join(root,'scripts/test-installed-core-fixture.mjs'),'utf8');
+assert.match(fixtureRunner,/if \(process\.env\.TIINEX_RELEASE_CHECK === '1'\)/);
+assert.match(pkg.scripts['release:check'],/release-validation\.mjs/);
+assert.equal(pkg.scripts['release:dependencies'],'node scripts/release-dependencies.mjs');
+console.log('PASS release dependency selection rejects stale or placeholder registry sources and preserves exact resolved integrity');

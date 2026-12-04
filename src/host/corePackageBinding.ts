@@ -2,7 +2,7 @@ import path from 'node:path';
 import { readFile, access, stat, realpath } from 'node:fs/promises';
 
 
-interface CoreDependencyModeState { mode: 'local' | 'published'; coreRoot?: string }
+interface CoreDependencyModeState { mode: 'local' | 'published' | 'latest-development'; coreRoot?: string; installedCoreVersion?: string }
 async function dependencyMode(extensionPath: string): Promise<{ checkoutRoot: string; state: CoreDependencyModeState | null }> {
   let checkoutRoot: string;
   try { checkoutRoot = await realpath(extensionPath); } catch { checkoutRoot = path.resolve(extensionPath); }
@@ -11,10 +11,10 @@ async function dependencyMode(extensionPath: string): Promise<{ checkoutRoot: st
     const rawMode = String(raw?.mode || '').trim().toLowerCase();
     const mode: CoreDependencyModeState['mode'] | '' = rawMode === 'local' || rawMode === 'all-local'
       ? 'local'
-      : rawMode === 'published' || rawMode === 'all-latest'
-        ? 'published'
-        : '';
-    if (mode) return { checkoutRoot, state: { mode, coreRoot: String(raw?.coreRoot || '../core') } as CoreDependencyModeState };
+      : rawMode === 'all-latest' || rawMode === 'core-latest'
+        ? 'latest-development'
+        : rawMode === 'published' ? 'published' : '';
+    if (mode) return { checkoutRoot, state: { mode, coreRoot: String(raw?.coreRoot || '../core'), installedCoreVersion: String(raw?.installedCoreVersion || '') } as CoreDependencyModeState };
   } catch { /* legacy checkout without explicit mode */ }
   return { checkoutRoot, state: null };
 }
@@ -34,7 +34,7 @@ export interface CorePackageBinding {
   declaredRange: string;
   lockedVersion: string;
   version: string;
-  bindingMode: 'sibling-source' | 'installed-package';
+  bindingMode: 'sibling-source' | 'installed-package' | 'installed-development';
 }
 
 async function hasGitMetadata(target: string): Promise<boolean> {
@@ -109,8 +109,10 @@ export async function qualifyInstalledCore(extensionPath: string): Promise<CoreP
   const corePackage = JSON.parse(await readFile(packageJsonPath, 'utf8'));
   if (corePackage.name !== name) throw new Error('tiinex.core-package.name-mismatch');
   const version = String(corePackage.version || '').trim();
-  if (version !== lockedVersion) {
-    if (mode.state?.mode === 'published') throw new Error(`tiinex.core-package.version-mismatch:${version || 'unknown'}:${lockedVersion}`);
+  const latestDevelopment = mode.state?.mode === 'latest-development';
+  const expectedVersion = latestDevelopment ? mode.state?.installedCoreVersion || lockedVersion : lockedVersion;
+  if (version !== expectedVersion) {
+    if (mode.state?.mode === 'published' || latestDevelopment) throw new Error(`tiinex.core-package.version-mismatch:${version || 'unknown'}:${expectedVersion}`);
     const sibling = await qualifySiblingCoreSource(extensionPath, declaredRange, lockedVersion, version);
     if (sibling) return sibling;
     throw new Error(`tiinex.core-package.version-mismatch:${version || 'unknown'}:${lockedVersion}`);
@@ -119,5 +121,5 @@ export async function qualifyInstalledCore(extensionPath: string): Promise<CoreP
   const relative = path.relative(root, entrypoint);
   if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw new Error('tiinex.core-package.entrypoint-outside-package');
   await access(entrypoint);
-  return { root, entrypoint, packageJsonPath, declaredRange, lockedVersion, version, bindingMode: 'installed-package' };
+  return { root, entrypoint, packageJsonPath, declaredRange, lockedVersion, version, bindingMode: latestDevelopment ? 'installed-development' : 'installed-package' };
 }

@@ -39,7 +39,7 @@ async function dependencyModeState(extensionPath: string): Promise<{ checkoutRoo
   } catch { return { checkoutRoot, state: null }; }
 }
 
-async function dependencyModeRuntime(extensionPath: string): Promise<{ coreRoot: string; contentRoots: string[] }> {
+async function dependencyModeRuntime(extensionPath: string): Promise<{ mode: string; coreRoot: string; contentRoots: string[] }> {
   const { checkoutRoot, state } = await dependencyModeState(extensionPath);
   const mode = String(state?.mode || '').trim();
   const local = mode === 'local' || mode === 'all-local';
@@ -58,7 +58,7 @@ async function dependencyModeRuntime(extensionPath: string): Promise<{ coreRoot:
       catch { /* Dependency-mode state is advisory until npm install materializes the selected package. */ }
     }
   }
-  return { coreRoot, contentRoots: normalizeContentRoots(contentRoots) };
+  return { mode, coreRoot, contentRoots: normalizeContentRoots(contentRoots) };
 }
 
 /**
@@ -199,14 +199,29 @@ async function uniquePhysicalRoots(values: readonly string[] = []): Promise<stri
   return [...roots.values()];
 }
 
-async function hostContentRoots(extensionPath: string, candidateRoots: readonly string[] = []): Promise<string[]> {
+async function hostContentRoots(extensionPath: string, candidateRoots: readonly string[] = [], selectedSource = false): Promise<string[]> {
   const mode = await dependencyModeRuntime(extensionPath);
   const roots = await uniquePhysicalRoots([...candidateRoots, ...mode.contentRoots]);
   const content: string[] = [];
+  const published = !selectedSource && mode.mode !== 'local' && mode.mode !== 'all-local';
+  const installedRoots = new Map<string, string>();
+  if (published) {
+    const manifest = JSON.parse(await readFile(path.join(extensionPath, 'package.json'), 'utf8'));
+    for (const name of Object.keys(manifest.dependencies || {})) {
+      try { installedRoots.set(name, await canonicalHostRoot(path.dirname(require.resolve(`${name}/package.json`, { paths: [extensionPath] })))); }
+      catch { installedRoots.set(name, ""); /* No substitution of missing published dependency by open checkout. */ }
+    }
+    for (const root of mode.contentRoots) {
+      const manifest = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
+      if (manifest.name) installedRoots.set(String(manifest.name), await canonicalHostRoot(root));
+    }
+  }
   for (const root of roots) {
     try {
       const manifest = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'));
       if (String(manifest?.name || '').trim() === '@tiinex/core') continue;
+      const installedRoot = installedRoots.get(String(manifest?.name || ''));
+      if (installedRoot !== undefined && installedRoot !== await canonicalHostRoot(root)) continue;
     } catch { /* Non-package Workspace roots can still be Tiinex content roots. */ }
     content.push(root);
   }
@@ -229,7 +244,7 @@ export async function prepareSelectedHostCoreRuntime(
   // Source selection is already explicit at this boundary. Other open Core roots
   // are host/environment facts, not competing runtime candidates for this
   // manufacture. Keep only non-Core roots as content composition inputs.
-  const contentRoots = await hostContentRoots(extensionPath, candidateRoots);
+  const contentRoots = await hostContentRoots(extensionPath, candidateRoots, true);
   return prepareWorkspaceCoreRuntime(selected, nodeExecutable, contentRoots);
 }
 
@@ -240,6 +255,12 @@ export async function prepareHostCoreRuntime(extensionPath: string, candidateRoo
   // junction/symlink coordinate. Collapse those host aliases before deciding
   // whether more than one Core implementation is present.
   const roots = await uniquePhysicalRoots([...candidateRoots, ...mode.contentRoots]);
+  if (mode.mode !== 'local' && mode.mode !== 'all-local') {
+    // Normal operations run the installed binding, not an arbitrary open Core
+    // repository. A selected Core payload has its own explicit manufacture API.
+    const contentRoots = await hostContentRoots(extensionPath, roots);
+    return prepareBundledRuntime(extensionPath, nodeExecutable, contentRoots);
+  }
   const coreRoots: string[] = [];
   if (mode.coreRoot) coreRoots.push(mode.coreRoot);
   for (const root of roots) {
@@ -1088,6 +1109,45 @@ export interface WorkspaceSessionRoleProjectionResult {
   materialRoot?: string;
   candidates?: Array<{ id?: string; target?: string; workspaceCoordinate?: string; reference?: string; referenceQualification?: string; kind?: 'role'; label?: string; workspaceId?: string; artifactPath?: string; schemaId?: string; qualification?: string; schemaAuthority?: string; currentLeaf?: boolean }>;
   findings?: Array<{ severity?: string; code?: string; message?: string }>;
+}
+
+export interface WorkspacePartyCatalogRequest {
+  localSources: Array<{ root: string; workspaceId?: string }>;
+  carrierSources: Array<{ packagePath: string; workspaceIds?: string[] }>;
+  includeEndpoints?: boolean;
+}
+
+export interface WorkspacePartyCatalogCandidate {
+  id: string;
+  target: string;
+  label: string;
+  authoringLabel?: string;
+  kind: 'role' | 'party';
+  workspaceId: string;
+  artifactPath: string;
+  schemaId: string;
+  reference: string;
+  qualification: string;
+  sourceKind: 'local' | 'carried';
+  sourceCoordinate: string;
+}
+
+export interface WorkspacePartyCatalogResult {
+  status: string;
+  state: string;
+  workspaces: Array<{ workspaceId: string; title: string; sourceKind: 'local' | 'carried'; sourceCoordinate: string }>;
+  roleCandidates: WorkspacePartyCatalogCandidate[];
+  endpointCandidates: WorkspacePartyCatalogCandidate[];
+  findings: Array<{ severity?: string; code?: string; message?: string; context?: Record<string, unknown> }>;
+}
+
+export async function projectWorkspacePartyCatalog(runtime: PackageRuntime, request: WorkspacePartyCatalogRequest, runner: ProcessRunner = runProcess): Promise<WorkspacePartyCatalogResult> {
+  const scratch = await mkdtemp(path.join(os.tmpdir(), 'tiinex-vscode-party-catalog-'));
+  try {
+    const requestPath = path.join(scratch, 'request.json');
+    await writeFile(requestPath, JSON.stringify(request), 'utf8');
+    return await runTiinexJson<WorkspacePartyCatalogResult>(runtime, ['project-workspace-party-catalog', '--request', requestPath, '--compact'], runner);
+  } finally { await rm(scratch, { recursive: true, force: true }); }
 }
 
 export interface WorkspaceCarrierTargetOption {

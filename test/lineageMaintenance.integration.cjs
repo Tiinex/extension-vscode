@@ -237,7 +237,7 @@ async function main(){
     // registry as the installed portable Core. Without runtime initialization
     // Core correctly blocks unregistered schema creation (not a Move/Rebase bug).
     const {initializePortableNodeRuntime}=await import(pathToFileURL(path.join(coreRoot,'src/tooling/portable/adapters/node/portableRuntime.initialize.js')).href);
-    const coreRuntime=await initializePortableNodeRuntime({runtimeRoot:coreRoot,contentRoots:[nativeRoot,docsRoot],discoverBundled:false,discoverInstalled:false});
+    const coreRuntime=await initializePortableNodeRuntime({runtimeRoot:coreRoot,contentRoots:process.env.TIINEX_RELEASE_CHECK === '1' ? [nativeRoot] : [nativeRoot,docsRoot],discoverBundled:false,discoverInstalled:false});
     assert.equal(coreRuntime.status,'ready',JSON.stringify(coreRuntime.findings||[]));
     const {buildArtifactCreationContract}=await import(pathToFileURL(path.join(coreRoot,'src/schemas/creation.contracts.js')).href);
     const {renderArtifactCreationDraftMarkdown}=await import(pathToFileURL(path.join(coreRoot,'src/schemas/creation.renderer.js')).href);

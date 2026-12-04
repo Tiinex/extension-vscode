@@ -7,7 +7,7 @@ const extensionRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)),
 const explicit = String(process.env.TIINEX_TEST_CORE_ROOT || '').trim();
 const installed = explicit || path.dirname(require.resolve('@tiinex/core/package.json'));
 // Match the source integration's existing sibling-checkout defaults.
-const nativeRoot = path.resolve(process.env.TIINEX_TEST_NATIVE_ROOT || path.join(extensionRoot, '..', 'native'));
+const nativeRoot = process.env.TIINEX_RELEASE_CHECK === '1' ? path.join(extensionRoot,'node_modules','@tiinex','native') : path.resolve(process.env.TIINEX_TEST_NATIVE_ROOT || path.join(extensionRoot, '..', 'native'));
 const docsRoot = path.resolve(process.env.TIINEX_TEST_DOCS_ROOT || path.join(extensionRoot, '..', 'docs'));
 const testFile = path.join(extensionRoot, 'test/lineageMaintenance.integration.cjs');
 const testBootstrap = path.join(extensionRoot, 'test/portableRuntime.bootstrap.mjs');

@@ -18,6 +18,7 @@ try {
   const record = lock.packages?.[`node_modules/${name}`];
   if (lock.packages?.['']?.dependencies?.[name] !== declared || record?.link || !record?.integrity || !/^https:\/\//.test(record?.resolved || ''))
     throw new Error('manifest/lock Core declaration or published integrity record differs');
+  qualifyReleaseContentLock(manifest, lock, name);
   qualifyVsixReleaseCoreBinding({ bindingMode: 'installed-package', declaredRange: declared, lockedVersion: record.version, version: record.version }, { release: true });
   if (!manifest.dependencies?.['@tiinex/native']) errors.push('release Native dependency missing: run npm run release:dependencies against the registry before qualifying');
   for (const dependency of Object.keys(manifest.dependencies || {}).filter(item => item !== name)) qualifyReleaseContentLock(manifest, lock, dependency);
@@ -93,6 +94,8 @@ await required('scripts/vsix-release-content.mjs');
 await required('scripts/verify-marketplace-vsix.mjs');
 if (!manifest.scripts?.['marketplace:verify']) errors.push('scripts.marketplace:verify missing');
 await required('scripts/package-vsix-release.mjs');
+await required('scripts/release-dependencies.mjs');
+await required('scripts/release-validation.mjs');
 await required('test/vsixReleaseBoundary.regression.mjs');
 if (!manifest.scripts?.validate) errors.push('scripts.validate missing');
 for (const script of ['release:check', 'vscode:prepublish']) {

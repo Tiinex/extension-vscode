@@ -1699,7 +1699,7 @@ await test('operator README and deterministic GIF runbook describe the stabilize
   } else {
     assert.equal(manifest.dependencies['@tiinex/core'], lock.packages['node_modules/@tiinex/core'].version);
     assert.equal(lock.packages[''].dependencies['@tiinex/core'], manifest.dependencies['@tiinex/core']);
-    assert.equal(lock.packages['node_modules/@tiinex/core'].version, '0.45.0');
+    assert.match(lock.packages['node_modules/@tiinex/core'].version, /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/);
   }
   for (const section of ['Clip 1 — Display Options', 'Clip 2 — Incoming exact qualified match', 'Clip 3 — Outgoing Handoff and Pack safety', 'Clip 4 — Staging and commit-message ergonomics']) assert.match(capture, new RegExp(section));
   assert.match(capture, /does not replace the required Sigma Windows observation/);
@@ -1745,7 +1745,7 @@ await test('authoring discovery remains host-generic and may be scoped to exact 
   const fs = await import('node:fs/promises');
   const tree = await fs.readFile(path.resolve(HERE, '..', 'src', 'operatorTrees.ts'), 'utf8');
   assert.match(tree, /authoringDiscoverySources\(workspace\)/);
-  assert.match(tree, /loadPartyAuthoringReferenceChoicesForSources\(this\.extensionPath, sources\)/);
+  assert.match(tree, /this\.outgoingPartyCatalog\(true,/);
   assert.match(tree, /schemaTransitionNeighborhood\(schemaId, parentArtifact\?\.schemaId \|\| '', \[workspace\.root\]\)/);
   assert.doesNotMatch(tree, /this\.localWorkspaceChoices\(\)\.then\(\(choices\) => loadHandoffAuthoringEndpointChoicesForSources/);
   assert.match(tree, /loadArtifactAuthoringModel\(this\.extensionPath, 'tiinex\.handoff\.v1', 'continue-from-record'\)/);
@@ -2645,9 +2645,9 @@ await test('Outgoing participant affordance consumes exact Core route projection
   const end = tree.indexOf('private async projectOutgoingParticipants', start);
   const body = tree.slice(start, end);
   assert.ok(start >= 0 && end > start);
-  assert.match(body, /const catalog = await loadPartyAuthoringReferenceChoicesForSources\(/);
-  assert.match(body, /item\.kind === 'role'/);
-  assert.match(body, /selectAdditionalParticipantRoles\(candidates, await this\.localWorkspaceChoices\(\)\)/);
+  assert.match(body, /const catalog = await this\.outgoingPartyCatalog\(false,/);
+  assert.match(body, /catalog\.roleCandidates\.map/);
+  assert.match(body, /selectAdditionalParticipantRoles\(candidates, catalog\.workspaces\)/);
   assert.match(body, /this\.projectOutgoingParticipants\(workspace, handoffPath, selections\)/);
   assert.match(body, /acceptCoreParticipantProjection\(projection, selections\)/);
   assert.doesNotMatch(tree, /private async selectAdditionalParticipants/);
@@ -3407,6 +3407,17 @@ await test('Local Core mode survives a linked-extension restart and does not wea
     // remains fail-closed rather than being interpreted as Local mode.
     await fs.writeFile(path.join(installedCore, 'package.json'), JSON.stringify(corePackage('9.9.9')));
     await assert.rejects(prepareBundledRuntime(extensionLink, process.execPath), /version-mismatch:9\.9\.9:0\.35\.0/);
+    // Latest development may intentionally differ from the durable lock, but
+    // must use the recorded installed bytes even with a Core checkout open.
+    const modeDir = path.join(extensionCheckout, '.vscode', 'link');
+    await fs.mkdir(modeDir, { recursive: true });
+    await fs.writeFile(path.join(modeDir, 'dependency-mode.json'), JSON.stringify({ mode: 'all-latest', installedCoreVersion: '9.9.9' }));
+    const actualLatest = await prepareHostCoreRuntime(extensionLink, [coreCheckout], process.execPath);
+    try { assert.equal(path.resolve(actualLatest.root), path.resolve(installedCore)); }
+    finally { await actualLatest.dispose(); }
+    await fs.writeFile(path.join(modeDir, 'dependency-mode.json'), JSON.stringify({ mode: 'published' }));
+    await assert.rejects(prepareHostCoreRuntime(extensionLink, [coreCheckout], process.execPath), /version-mismatch/);
+
   } finally { await fs.rm(scratch, { recursive: true, force: true }); }
 });
 
@@ -3530,7 +3541,7 @@ await test('Handoff endpoint selections persist exact Core References and Pack c
   assert.match(endpointSelection, /endpointFieldContainer\(values, field\)/);
   assert.match(endpointSelection, /container\[field\] = label/);
   assert.match(endpointSelection, /container\[`\$\{field\} Reference`\] = exactHandoffEndpointMarkdownLink/);
-  assert.match(tree, /const sources = \(await this\.localWorkspaceChoices\(\)\)/);
+  assert.match(tree, /const catalog = await this\.outgoingPartyCatalog\(true,/);
   assert.match(tree, /discoveryWorkspaceSourceOverrides/);
   assert.doesNotMatch(tree, /const selected = this\.outgoing\?\.workspaces\?\.length \? this\.outgoing\.workspaces/);
   const builder = await fs.readFile(path.join(root, 'src', 'packageBuilder.ts'), 'utf8');
@@ -4061,10 +4072,10 @@ await test('Guided Entry Role discovery reuses Core current-role authoring refer
   assert.match(bootstrap, /projectWorkspaceSessionRoles/, 'legacy shared Core wrapper remains available for non-UI consumers');
   const guided = tree.slice(tree.indexOf('private async guidedEntryTransportText'), tree.indexOf('private closeTransport', tree.indexOf('private async guidedEntryTransportText')));
   assert.doesNotMatch(guided, /projectWorkspaceSessionRoles\(/, 'Guided Entry must not own a separate session-role discovery loop');
-  assert.match(guided, /loadPartyAuthoringReferenceChoicesForSources/);
+  assert.match(guided, /this\.qualifiedPartyCatalog\(runtime, \{[\s\S]*?carrierSources: \[\{ packagePath: item\.packagePath \}\]/);
   assert.match(guided, /groupPartyReferenceCandidates\(candidates, roleWorkspaces\)/);
   assert.doesNotMatch(guided, /candidate\.qualification === 'qualified-exact'/, 'Guided Entry must expose every Core-current Role leaf and let its own shared projection requalify material.');
-  assert.match(guided, /candidate\.reference \|\| `\$\{candidate\.workspaceId\}::\$\{candidate\.artifactPath\}`/);
+  assert.match(guided, /reference: candidate\.reference/);
   assert.match(guided, /\{ label: 'None', description: 'No Session Role binding', candidate: null \}/);
   assert.match(git, /export async function qualifiedGitHubBlobReference/);
   assert.match(git, /'cat-file', '-e'/);
@@ -4081,10 +4092,10 @@ await test('Attach Handoff participants reuse all Core-current Role leaves and p
   const participant = tree.slice(tree.indexOf('private async coreQualifiedOutgoingParticipants'), tree.indexOf('private async projectOutgoingParticipants'));
   assert.match(builder, /workspace\?\.currentRoleEndpoints/);
   assert.match(builder, /workspace\?\.currentRoleAuthoringEndpoints/);
-  assert.match(participant, /loadPartyAuthoringReferenceChoicesForSources/);
-  assert.match(participant, /true/);
+  assert.match(participant, /this\.outgoingPartyCatalog\(false,/);
+  assert.match(participant, /catalog.roleCandidates.map/);
   assert.doesNotMatch(participant, /qualification === 'qualified-exact'/);
-  assert.match(participant, /item\.reference \|\| `\$\{item\.workspaceId\}::\$\{item\.artifactPath\}`/);
+  assert.match(participant, /reference: item\.reference/);
   assert.match(controller, /Additional participants · current Roles/);
   assert.doesNotMatch(controller, /current exact Roles/);
 });
@@ -4641,7 +4652,10 @@ await test('Marketplace surface is release-auditable without embedding a legacy 
   assert.equal(manifest.scripts['vscode:prepublish'], 'npm run release:audit && npm run vsix:release');
   assert.match(manifest.scripts['release:check'], /npm run vsix:release/);
   assert.ok(vscodeignore.split(/\r?\n/).includes('dist/*.vsix'));
-  assert.match(manifest.scripts['release:check'], /npm run validate/);
+  assert.match(manifest.scripts['release:check'], /node scripts\/release-validation\.mjs/);
+  const releaseValidation = await fs.readFile(path.join(root, 'scripts', 'release-validation.mjs'), 'utf8');
+  assert.match(releaseValidation, /npm\(\['run','validate'\]\)/);
+  assert.match(releaseValidation, /env\.TIINEX_RELEASE_CHECK='1'/);
   assert.match(readme, /Search for \*\*Tiinex\*\*/);
   assert.match(readme, /Install the extension published by \*\*tiinex\*\*/);
   assert.match(readme, /Discovery → Incoming → Outgoing → Pack → Transport/);

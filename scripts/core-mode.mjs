@@ -21,11 +21,12 @@ async function save(next) {
   return value;
 }
 function normalizeState(value = {}) {
-  const mode = ['published', 'local', 'all-local', 'all-latest'].includes(String(value.mode || '')) ? String(value.mode) : 'published';
+  const mode = ['published', 'local', 'all-local', 'all-latest', 'core-latest'].includes(String(value.mode || '')) ? String(value.mode) : 'published';
   return {
     schema: 'tiinex.vscode.dependency-mode.v2',
     mode,
     coreRoot: String(value.coreRoot || '../core'),
+    installedCoreVersion: String(value.installedCoreVersion || ''),
     packages: Array.isArray(value.packages) ? value.packages.map(normalizePackageRecord).filter((item) => item.name) : [],
     contentPackages: Array.isArray(value.contentPackages) ? value.contentPackages.map(normalizePackageRecord).filter((item) => item.name) : []
   };
@@ -148,12 +149,20 @@ async function uninstallPackages(names) {
 
 async function installLatestComposition(current, availability = null) {
   const content = availability || await latestContentAvailability(current.contentPackages || []);
-  await installSpecs((current.packages || []).map(latestSpec));
-  await uninstallPackages(content.unavailable.map((item) => item.name));
-  await installSpecs(content.published.map(latestSpec));
+  const required = new Set((current.packages || []).map(item => item.name));
+  await uninstallPackages(content.unavailable.filter(item => !required.has(item.name)).map(item => item.name));
+  // One transaction: a later no-save install must not re-resolve Core against the old lock.
+  await installSpecs([...(current.packages || []), ...content.published].map(latestSpec));
+  await recordLatestInstallation(current);
   console.log(`Latest content sources installed: ${content.published.map((item) => item.name).join(', ') || '(none)'}`);
   if (content.unavailable.length) console.log(`Unpublished latest content sources omitted: ${content.unavailable.map((item) => item.name).join(', ')}`);
   return content;
+}
+async function recordLatestInstallation(current) {
+  if (dryRun) return save(current);
+  const installed = await readJson(path.join(root, "node_modules", "@tiinex", "core", "package.json"));
+  if (installed.name !== "@tiinex/core" || !installed.version) throw new Error("tiinex.core-mode.latest-install-unqualified");
+  return save({ ...current, installedCoreVersion: installed.version });
 }
 async function installForMode(current) {
   await npm(['install']);
@@ -168,6 +177,9 @@ async function installForMode(current) {
   }
   if (current.mode === 'all-latest') {
     await installLatestComposition(current);
+  } else if (current.mode === 'core-latest') {
+    await installSpecs(['@tiinex/core@latest']);
+    await recordLatestInstallation(current);
   }
 }
 
@@ -178,9 +190,10 @@ async function switchCoreLocal() {
   console.log('Tiinex Core mode: local');
 }
 async function switchCorePublished() {
-  await save({ mode: 'published', coreRoot: '../core' });
+  const next = await save({ mode: 'core-latest', coreRoot: '../core' });
   await installSpecs(['@tiinex/core@latest']);
-  console.log('Tiinex Core mode: published');
+  await recordLatestInstallation(next);
+  console.log('Tiinex Core mode: core-latest (development)');
 }
 async function switchAll(mode) {
   const previous = await state();

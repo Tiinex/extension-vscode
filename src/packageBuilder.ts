@@ -218,7 +218,7 @@ async function cachedOperatorContext(extensionPath: string, roots: string[]): Pr
   const existing = discoveryContextCache.get(key);
   if (existing && now - existing.at <= DISCOVERY_CONTEXT_TTL_MS) return existing.value;
   const value = (async () => {
-    const runtime = await prepareHostCoreRuntime(extensionPath, normalizedRoots);
+    const runtime = await prepareHostCoreRuntime(extensionPath, [...openWorkspaceRoots(), ...normalizedRoots]);
     try {
       const result = await projectOperatorContext(runtime, normalizedRoots);
       if (result.status !== 'ready' || (result.findings || []).some((item) => item.severity === 'error')) {
