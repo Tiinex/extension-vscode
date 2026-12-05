@@ -1,0 +1,16 @@
+{
+  "source": "https://github.com/Tiinex/core/actions/runs/47450072945/job/145449302570",
+  "ci": "https://github.com/Tiinex/core/actions/runs/47450072874",
+  "ciConclusion": "success",
+  "publishConclusion": "success",
+  "name": "@tiinex/core",
+  "version": "0.60.0",
+  "previousVersion": "0.59.0",
+  "sourceCommit": "cad9cc176dac00288f4bd71084c2d7f56b3923e5",
+  "sourceTree": "b27f0a90a351b1dc93b5266efe178ba3b0a1906f",
+  "previousCommit": "f6f71779b97a7a8a8bce18b07146fed790db1e67",
+  "integrity": "sha512-6CYhSPjEUMfz5KLPeCK5ec7kSjIe9o8JnkLVXO2XIWnIIFpesq0zHQ7cJe9eUOz0aSmMX/9NViS8dbsEycsxRA==",
+  "bytes": 975023,
+  "published": true,
+  "basis": "Selected fields of actual GitHub Actions publish job final JSON receipt, retrieved read-only; registry tarball not downloaded in this environment."
+}

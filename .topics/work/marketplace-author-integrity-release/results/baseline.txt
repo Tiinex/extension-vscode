@@ -1,0 +1,81 @@
+node:internal/modules/run_main:123
+    triggerUncaughtException(
+    ^
+
+AssertionError [ERR_ASSERTION]: The input did not match the regular expression /## Unreleased/. Input:
+
+'# Changelog\n' +
+  '\n' +
+  'All notable user-visible changes to Tiinex for VS Code are documented here.\n' +
+  '\n' +
+  '## 0.1.8\n' +
+  '\n' +
+  '- Ship the published Interop OpenAI content package so ChatGPT Web is available in Guided Entry and Guided Handoff outside the Tiinex development checkout.\n' +
+  '- Require the installed and carrier-recovered ChatGPT Web Target to qualify through Core during the Marketplace first-use gate.\n' +
+  '\n' +
+  '## 0.1.7 release preparation\n' +
+  '\n' +
+  '### Fixed\n' +
+  '\n' +
+  '- Kept Outgoing and Incoming Handoff pointer presentation aligned without creating a VS Code-side semantic resolver.\n' +
+  '- Made Leaves / Full Lineage control artifact membership only; pointer/reference detail expansion no longer depends on lineage mode.\n' +
+  '- Corrected the Exclude Handoff Route and Detach Handoff action icons for the VS Code 1.95 codicon set.\n' +
+  '- Removed a duplicate Cancel action from the Workspace-source confirmation dialog.\n' +
+  '- Made Reveal Package open the containing folder for external carrier ZIPs on Windows instead of navigating into the ZIP shell folder.\n' +
+  '\n' +
+  '### Improved\n' +
+  '\n' +
+  '- Added Marketplace-oriented manifest metadata, publication hygiene, and release auditing.\n' +
+  '- Added an explicit official-VSIX content comparison and isolated first-use release probe; retain the lockfile required by the installed Core binding and resolve the Native schema content dependency from the npm registry before release.\n' +
+  '- Reworked the Marketplace README around the user benefit, local-folder and incoming-package quick starts, an actual operator screenshot, troubleshooting, and honest MVP limitations.\n' +
+  '- Pinned the existing locked Core release version; official prepublish and release checks now invoke strict release qualification. Excluded generated VSIX files from official package contents.\n' +
+  '\n' +
+  '## 0.1.7\n' +
+  '\n' +
+  '- Qualified native Handoff authoring with separate Title and optional Slug semantics.\n' +
+  '- Added native 0..n additional participant Role selection backed by Core qualification.\n' +
+  '- Fixed Transport route qualification to use Core-owned route identity.\n' +
+  '- Added exact Outgoing carrier preview and physical pointer target expansion.\n'
+
+    at file:///tmp/release019/marketplace-surface.mjs:42:10
+    at async test (file:///tmp/release019/marketplace-surface.mjs:4:29)
+    at async file:///tmp/release019/marketplace-surface.mjs:5:1 {
+  generatedMessage: true,
+  code: 'ERR_ASSERTION',
+  actual: '# Changelog\n' +
+    '\n' +
+    'All notable user-visible changes to Tiinex for VS Code are documented here.\n' +
+    '\n' +
+    '## 0.1.8\n' +
+    '\n' +
+    '- Ship the published Interop OpenAI content package so ChatGPT Web is available in Guided Entry and Guided Handoff outside the Tiinex development checkout.\n' +
+    '- Require the installed and carrier-recovered ChatGPT Web Target to qualify through Core during the Marketplace first-use gate.\n' +
+    '\n' +
+    '## 0.1.7 release preparation\n' +
+    '\n' +
+    '### Fixed\n' +
+    '\n' +
+    '- Kept Outgoing and Incoming Handoff pointer presentation aligned without creating a VS Code-side semantic resolver.\n' +
+    '- Made Leaves / Full Lineage control artifact membership only; pointer/reference detail expansion no longer depends on lineage mode.\n' +
+    '- Corrected the Exclude Handoff Route and Detach Handoff action icons for the VS Code 1.95 codicon set.\n' +
+    '- Removed a duplicate Cancel action from the Workspace-source confirmation dialog.\n' +
+    '- Made Reveal Package open the containing folder for external carrier ZIPs on Windows instead of navigating into the ZIP shell folder.\n' +
+    '\n' +
+    '### Improved\n' +
+    '\n' +
+    '- Added Marketplace-oriented manifest metadata, publication hygiene, and release auditing.\n' +
+    '- Added an explicit official-VSIX content comparison and isolated first-use release probe; retain the lockfile required by the installed Core binding and resolve the Native schema content dependency from the npm registry before release.\n' +
+    '- Reworked the Marketplace README around the user benefit, local-folder and incoming-package quick starts, an actual operator screenshot, troubleshooting, and honest MVP limitations.\n' +
+    '- Pinned the existing locked Core release version; official prepublish and release checks now invoke strict release qualification. Excluded generated VSIX files from official package contents.\n' +
+    '\n' +
+    '## 0.1.7\n' +
+    '\n' +
+    '- Qualified native Handoff authoring with separate Title and optional Slug semantics.\n' +
+    '- Added native 0..n additional participant Role selection backed by Core qualification.\n' +
+    '- Fixed Transport route qualification to use Core-owned route identity.\n' +
+    '- Added exact Outgoing carrier preview and physical pointer target expansion.\n',
+  expected: /## Unreleased/,
+  operator: 'match'
+}
+
+Node.js v22.16.0

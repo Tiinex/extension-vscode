@@ -2,6 +2,15 @@
 
 All notable user-visible changes to Tiinex for VS Code are documented here.
 
+## Unreleased
+
+## 0.1.9
+
+### Fixed
+
+- Ship Core 0.60.0 to preserve existing artifacts during authoring preflight and rejected overwrite operations.
+- Use Core's recoverable authoring transaction and block packaging while an interrupted local transaction requires recovery.
+
 ## 0.1.8
 
 - Ship the published Interop OpenAI content package so ChatGPT Web is available in Guided Entry and Guided Handoff outside the Tiinex development checkout.

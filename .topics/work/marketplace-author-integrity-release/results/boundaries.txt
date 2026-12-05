@@ -1,0 +1,5 @@
+PASS Marketplace VSIX release guard rejects local/placeholder/mismatched Core and preserves development-smoke distinction
+PASS Marketplace payload regression rejects missing lock/content/skills, wrong runtime, extra files and changed manifest identity; release content lock is exact and registry-bound
+PASS shell-free Node/npm launch preserves arguments containing spaces
+PASS ESM preload and dynamic import use encoded file URLs, including Windows drive paths
+PASS release dependency selection rejects stale or placeholder registry sources and preserves exact resolved integrity
