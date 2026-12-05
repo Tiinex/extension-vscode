@@ -4,6 +4,16 @@ All notable user-visible changes to Tiinex for VS Code are documented here.
 
 ## Unreleased
 
+## 0.1.10
+
+### Fixed
+
+- Distribute the Core correction that preserves an existing declared Parent during ordinary author overwrite, or blocks when continuity cannot be qualified.
+
+### Improved
+
+- Add a repeatable VS Code task to qualify published dependencies and build and verify the official Marketplace VSIX for manual upload.
+
 ## 0.1.9
 
 ### Fixed

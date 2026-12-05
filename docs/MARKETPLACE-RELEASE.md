@@ -6,6 +6,14 @@ This document describes the release boundary for `tiinex-vscode`. It does not co
 
 Before the local release gate, publish the reviewed Core revision through its own npm workflow. Publish the reviewed Native and Interop OpenAI revisions through their own npm workflows if they are not yet published. Check the actual release receipts. The sibling `core`, `native` and `interop-openai` repositories must have their reviewed source committed; this is a source-to-publication acceptance boundary, not a local link mode.
 
+### Repeatable manual Marketplace build
+
+In the extension repository, prepare an unpublished version in `package.json` and `package-lock.json` (for example `npm version patch --no-git-tag-version`), add its version heading to `CHANGELOG.md` while keeping `## Unreleased`, and commit the reviewed source. Publish any changed sibling dependencies first. For the 0.1.10 corrective release specifically, the Core Parent-retention Task must have been landed and its npm publication confirmed; 0.60.0 alone does not include that correction.
+
+Run **Tasks: Run Task → Tiinex: Build Marketplace VSIX (manual upload)**. The equivalent terminal command is `npm run marketplace:prepare`. The task uses the reviewed extension version, selects exact published dependencies through the existing release selector, runs `release:check` and `test:transition-roundtrip`, builds with official `@vscode/vsce`, then verifies the actual official VSIX. If dependency selection changes the manifest or lock, it stops: review and commit the new pins and run the same task again. The task never bumps a version, commits, pushes or uploads. A dirty source, failed check, or existing output blocks qualification. The official archive is staged outside the checkout and exposed at `../tiinex-marketplace-<version>.vsix` only after successful verification; no existing output is overwritten. The terminal prints the full path, source commit and SHA-256. A successful build still requires installed-extension acceptance and manual upload via Marketplace publisher management.
+
+### Individual commands (diagnostics)
+
 From the extension checkout with Node.js 22.14+:
 
 ```bash

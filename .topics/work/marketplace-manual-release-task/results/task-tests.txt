@@ -1,0 +1,88 @@
+TAP version 13
+# Subtest: Marketplace task runs existing strict release gates and promotes only verified versioned output
+ok 1 - Marketplace task runs existing strict release gates and promotes only verified versioned output
+  ---
+  duration_ms: 14.745415
+  type: 'test'
+  ...
+# Subtest: Marketplace task fails closed: version mismatch
+ok 2 - Marketplace task fails closed: version mismatch
+  ---
+  duration_ms: 14.52798
+  type: 'test'
+  ...
+# Subtest: Marketplace task fails closed: dirty initial revision
+ok 3 - Marketplace task fails closed: dirty initial revision
+  ---
+  duration_ms: 4.837635
+  type: 'test'
+  ...
+# Subtest: Marketplace task fails closed: unreviewed pin delta
+ok 4 - Marketplace task fails closed: unreviewed pin delta
+  ---
+  duration_ms: 4.721121
+  type: 'test'
+  ...
+# Subtest: Marketplace task fails closed: dependency failure
+ok 5 - Marketplace task fails closed: dependency failure
+  ---
+  duration_ms: 8.300577
+  type: 'test'
+  ...
+# Subtest: Marketplace task fails closed: release check failure
+ok 6 - Marketplace task fails closed: release check failure
+  ---
+  duration_ms: 4.023193
+  type: 'test'
+  ...
+# Subtest: Marketplace task fails closed: roundtrip failure
+ok 7 - Marketplace task fails closed: roundtrip failure
+  ---
+  duration_ms: 4.043694
+  type: 'test'
+  ...
+# Subtest: Marketplace task fails closed: official packaging failure
+ok 8 - Marketplace task fails closed: official packaging failure
+  ---
+  duration_ms: 3.625454
+  type: 'test'
+  ...
+# Subtest: Marketplace task fails closed: official verification failure
+ok 9 - Marketplace task fails closed: official verification failure
+  ---
+  duration_ms: 9.624756
+  type: 'test'
+  ...
+# Subtest: Marketplace task fails closed: revision drift after verification
+ok 10 - Marketplace task fails closed: revision drift after verification
+  ---
+  duration_ms: 5.404487
+  type: 'test'
+  ...
+# Subtest: Marketplace task refuses existing output without changing its bytes
+ok 11 - Marketplace task refuses existing output without changing its bytes
+  ---
+  duration_ms: 3.626968
+  type: 'test'
+  ...
+# Subtest: Marketplace task preserves concurrent output at promotion
+ok 12 - Marketplace task preserves concurrent output at promotion
+  ---
+  duration_ms: 7.472012
+  type: 'test'
+  ...
+# Subtest: VS Code task delegates to repository script without hardcoded version or publish
+ok 13 - VS Code task delegates to repository script without hardcoded version or publish
+  ---
+  duration_ms: 1.816278
+  type: 'test'
+  ...
+1..13
+# tests 13
+# suites 0
+# pass 13
+# fail 0
+# cancelled 0
+# skipped 0
+# todo 0
+# duration_ms 151.632176

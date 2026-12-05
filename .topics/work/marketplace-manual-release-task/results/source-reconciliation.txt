@@ -1,0 +1,5 @@
+Parent carrier: tiinex-001-1-1-1.handoff-package.zip, orientation ready 17 qualified Workspaces.
+Carried vscode Git tree eeebc9a39e5c4c93fff3624eeb8a0166ab965241.
+Read-only GitHub master: 8136b118008ef99525e0aafeba17ea0bc3d305a3, tree 8617b10a0d316781dcc22ffb54ba3b6f1c4367c6.
+Reconciled package.json Git blob c7bfbc34b5735efa346f3f701601a3509a0de164 and package-lock.json Git blob 96c092bfd49bff91ed8059e33eb02fa17800bd06 (Interop OpenAI 0.25.0). Reconstructed tree exactly 8617b10a0d316781dcc22ffb54ba3b6f1c4367c6, before candidate edits.
+Read-only Core master cad9cc176dac00288f4bd71084c2d7f56b3923e5, tree b27f0a90a351b1dc93b5266efe178ba3b0a1906f, publish 47450072945 success for 0.60.0. Carried local Parent-retention correction not present on that master. No next published version inferred.

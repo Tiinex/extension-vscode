@@ -210,6 +210,19 @@
         "clear": true,
         "showReuseMessage": false
       }
+    },
+    {
+      "label": "Tiinex: Build Marketplace VSIX (manual upload)",
+      "type": "npm",
+      "script": "marketplace:prepare",
+      "problemMatcher": [],
+      "presentation": {
+        "reveal": "always",
+        "panel": "dedicated",
+        "clear": true,
+        "showReuseMessage": false
+      },
+      "detail": "Qualify published dependencies, run release and transition tests, build and verify the official VSIX; never upload."
     }
   ]
 }
