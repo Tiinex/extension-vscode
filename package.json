@@ -1166,7 +1166,7 @@
     "marketplace:prepare": "node scripts/prepare-marketplace-release.mjs"
   },
   "dependencies": {
-    "@tiinex/core": "0.60.0",
+    "@tiinex/core": "0.61.0",
     "@tiinex/interop-openai": "0.25.0",
     "@tiinex/native": "0.2.0"
   },
