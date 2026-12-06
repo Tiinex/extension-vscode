@@ -4,6 +4,8 @@ All notable user-visible changes to Tiinex for VS Code are documented here.
 
 ## Unreleased
 
+## 0.1.12
+
 ### Fixed
 
 - Keep explicit Local and recorded Latest development runtime selections independent of the Marketplace dependency lock, while retaining exact installed-version and published-release checks.
