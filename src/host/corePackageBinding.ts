@@ -23,8 +23,10 @@ async function qualifyExplicitLocalCore(checkoutRoot: string, state: CoreDepende
   const packageJsonPath = path.join(root,'package.json');
   const manifest = JSON.parse(await readFile(packageJsonPath,'utf8'));
   if (manifest?.name !== '@tiinex/core') throw new Error('tiinex.core-mode.local.package-name-mismatch');
+  const version = String(manifest.version || '').trim();
+  if (!version) throw new Error('tiinex.core-mode.local.package-version-missing');
   const entrypoint = path.join(root,'tools','tiinex-portable.mjs'); await access(entrypoint);
-  return { root, entrypoint, packageJsonPath, declaredRange, lockedVersion, version:String(manifest.version||''), bindingMode:'sibling-source' };
+  return { root, entrypoint, packageJsonPath, declaredRange, lockedVersion, version, bindingMode:'sibling-source' };
 }
 
 export interface CorePackageBinding {
@@ -83,20 +85,29 @@ export async function qualifyInstalledCore(extensionPath: string): Promise<CoreP
   const manifest = JSON.parse(await readFile(path.join(extensionPath, 'package.json'), 'utf8'));
   const declaredRange = String(manifest.dependencies?.[name] || '').trim();
   if (!declaredRange) throw new Error('tiinex.core-package.dependency-missing');
-  let lock: any;
-  try { lock = JSON.parse(await readFile(path.join(extensionPath, 'package-lock.json'), 'utf8')); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error('tiinex.core-package.lockfile-missing');
-    throw error;
-  }
-  const lockedDeclaration = String(lock?.packages?.['']?.dependencies?.[name] || '').trim();
-  if (lockedDeclaration !== declaredRange) throw new Error('tiinex.core-package.lockfile-declaration-mismatch');
-  const record = lock?.packages?.[`node_modules/${name}`];
-  const lockedVersion = String(record?.version || '').trim();
-  if (!lockedVersion || record?.link === true) throw new Error('tiinex.core-package.locked-version-missing');
-
   const mode = await dependencyMode(extensionPath);
-  if (mode.state?.mode === 'local') return qualifyExplicitLocalCore(mode.checkoutRoot, mode.state, declaredRange, lockedVersion);
+  const latestDevelopment = mode.state?.mode === 'latest-development';
+  const recordedLatestVersion = latestDevelopment ? mode.state?.installedCoreVersion || '' : '';
+
+  // Explicit development selections are not release candidates. A Merge of
+  // reviewed dependency declarations must not invalidate an independently
+  // selected local source or the exact recorded Latest installation. The
+  // published and legacy-unselected paths still require the release tuple.
+  if (mode.state?.mode === 'local') return qualifyExplicitLocalCore(mode.checkoutRoot, mode.state, declaredRange, '');
+  let lockedVersion = '';
+  if (!recordedLatestVersion) {
+    let lock: any;
+    try { lock = JSON.parse(await readFile(path.join(extensionPath, 'package-lock.json'), 'utf8')); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error('tiinex.core-package.lockfile-missing');
+      throw error;
+    }
+    const lockedDeclaration = String(lock?.packages?.['']?.dependencies?.[name] || '').trim();
+    if (lockedDeclaration !== declaredRange) throw new Error('tiinex.core-package.lockfile-declaration-mismatch');
+    const record = lock?.packages?.[`node_modules/${name}`];
+    lockedVersion = String(record?.version || '').trim();
+    if (!lockedVersion || record?.link === true) throw new Error('tiinex.core-package.locked-version-missing');
+  }
 
   let packageJsonPath: string;
   let entrypoint: string;
@@ -109,8 +120,7 @@ export async function qualifyInstalledCore(extensionPath: string): Promise<CoreP
   const corePackage = JSON.parse(await readFile(packageJsonPath, 'utf8'));
   if (corePackage.name !== name) throw new Error('tiinex.core-package.name-mismatch');
   const version = String(corePackage.version || '').trim();
-  const latestDevelopment = mode.state?.mode === 'latest-development';
-  const expectedVersion = latestDevelopment ? mode.state?.installedCoreVersion || lockedVersion : lockedVersion;
+  const expectedVersion = recordedLatestVersion || lockedVersion;
   if (version !== expectedVersion) {
     if (mode.state?.mode === 'published' || latestDevelopment) throw new Error(`tiinex.core-package.version-mismatch:${version || 'unknown'}:${expectedVersion}`);
     const sibling = await qualifySiblingCoreSource(extensionPath, declaredRange, lockedVersion, version);

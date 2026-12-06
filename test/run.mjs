@@ -4813,7 +4813,9 @@ await test('Incoming qualified-match projection and Outgoing fallback share the 
   const selectedStart = builder.indexOf('async function prepareSelectedCoreManufactureRuntime');
   const selectedEnd = builder.indexOf('function participantProjectionFromCoreResult', selectedStart);
   const selected = builder.slice(selectedStart, selectedEnd);
-  assert.match(selected, /return prepareHostCoreRuntime\(extensionPath, openWorkspaceRoots\(\), nodeExecutable\(\)\)/);
+  assert.match(selected, /prepareHostCoreRuntime\(extensionPath, openWorkspaceRoots\(\), nodeExecutable\(\)\)/);
+  assert.match(selected, /requested\.has/);
+  assert.match(selected, /isCorePackageManifest/);
 });
 
 

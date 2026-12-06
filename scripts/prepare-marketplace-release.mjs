@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { readFile, lstat, mkdtemp, link, rm } from 'node:fs/promises';
+import { readFile, writeFile, lstat, mkdtemp, link, rm } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +9,27 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^TIINEX_/i.test(key) && !/^(NODE_PATH|NODE_OPTIONS)$/i.test(key)));
 const stableVersion = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 const json = async file => JSON.parse(await readFile(file, 'utf8'));
+
+// Promote already reviewed Unreleased notes to the explicitly selected version.
+// This is a local preparation step only: never invent notes, change the version,
+// rewrite a released section, commit, or qualify a VSIX in the same run.
+export function marketplaceChangelogPreparation(markdown, version) {
+  const lines = markdown.split(/\r?\n/);
+  const unreleased = lines.flatMap((line, index) => line === '## Unreleased' ? [index] : []);
+  const versionHeadings = lines.filter(line => line === `## ${version}`);
+  if (unreleased.length !== 1 || versionHeadings.length > 1)
+    throw Error('tiinex.marketplace.prepare.changelog: require one ## Unreleased and at most one exact selected-version section.');
+  if (versionHeadings.length) return null;
+  const start = unreleased[0];
+  const next = lines.findIndex((line, index) => index > start && /^##\s/.test(line));
+  const end = next < 0 ? lines.length : next;
+  const notes = lines.slice(start + 1, end);
+  // Subheadings, blank lines, empty bullets and separators are not release notes.
+  if (!notes.some(line => /[\p{L}\p{N}]/u.test(line) && !/^\s*#/.test(line)))
+    throw Error(`tiinex.marketplace.prepare.changelog: add meaningful notes under ## Unreleased for ${version}; the task can prepare the version section for review.`);
+  const newline = markdown.includes('\r\n') ? '\r\n' : '\n';
+  return [...lines.slice(0, start + 1), '', `## ${version}`, ...notes, ...lines.slice(end)].join(newline);
+}
 
 // The only public output is the official VSIX that has passed the existing
 // Marketplace verifier. Stage beside the final path for a no-clobber promotion.
@@ -24,9 +45,9 @@ export async function prepareMarketplaceRelease({ root = ROOT, run, git, report 
   const version = manifest.version;
   if (!stableVersion.test(version || '') || lock.version !== version || lock.packages?.['']?.version !== version)
     throw Error('tiinex.marketplace.prepare.version-mismatch: choose and synchronize an unpublished extension version first.');
-  const changelog = await readFile(path.join(root, 'CHANGELOG.md'), 'utf8');
-  if (!changelog.split(/\r?\n/).includes('## Unreleased') || !changelog.split(/\r?\n/).includes(`## ${version}`))
-    throw Error(`tiinex.marketplace.prepare.changelog: retain ## Unreleased and add ## ${version} before release.`);
+  const changelogPath = path.join(root, 'CHANGELOG.md');
+  const changelog = await readFile(changelogPath, 'utf8');
+  const preparedChangelog = marketplaceChangelogPreparation(changelog, version);
   const output = path.join(path.dirname(root), `tiinex-marketplace-${version}.vsix`);
   try { await lstat(output); throw Error(`tiinex.marketplace.prepare.output-exists: ${output}; retain or move it explicitly before rebuilding.`); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -36,6 +57,12 @@ export async function prepareMarketplaceRelease({ root = ROOT, run, git, report 
       throw Error(`tiinex.marketplace.prepare.review-required:${phase}: review and commit intended changes, then run the task again. No Marketplace VSIX was qualified by this run.`);
   };
   await assertCleanRevision('before-dependency-selection');
+  if (preparedChangelog !== null) {
+    // Do not overwrite any edit between the initial read and the clean check.
+    if (await readFile(changelogPath, 'utf8') !== changelog) throw Error('tiinex.marketplace.prepare.changelog-drift');
+    await writeFile(changelogPath, preparedChangelog, 'utf8');
+    throw Error(`tiinex.marketplace.prepare.review-required:changelog-prepared: review and commit CHANGELOG.md for ${version}, then rerun the task. No VSIX was qualified.`);
+  }
   await npm(['run', 'release:dependencies']);
   // The selector may update the manifest/lock to newly published dependencies.
   // Do not package a source revision that has not been reviewed and committed.

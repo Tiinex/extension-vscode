@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from 'node:fs/promis
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { prepareMarketplaceRelease } from '../scripts/prepare-marketplace-release.mjs';
+import { prepareMarketplaceRelease, marketplaceChangelogPreparation } from '../scripts/prepare-marketplace-release.mjs';
 
 const version = '2.3.4';
 const fileName = `tiinex-marketplace-${version}.vsix`;
@@ -14,7 +14,7 @@ async function fixture(t, options = {}) {
   await mkdir(root);
   await writeFile(path.join(root, 'package.json'), JSON.stringify({ version }));
   await writeFile(path.join(root, 'package-lock.json'), JSON.stringify({ version: options.lockVersion || version, packages: { '': { version } } }));
-  await writeFile(path.join(root, 'CHANGELOG.md'), `# Changelog\n\n## Unreleased\n\n## ${version}\n`);
+  await writeFile(path.join(root, 'CHANGELOG.md'), options.changelog ?? `# Changelog\n\n## Unreleased\n\n## ${version}\n`);
   const calls = [];
   let dirty = options.dirty || false;
   let head = 'a'.repeat(40);
@@ -96,4 +96,30 @@ test('VS Code task delegates to repository script without hardcoded version or p
   assert.equal(task.type, 'npm');
   assert.equal(task.script, 'marketplace:prepare');
   assert.equal(manifest.scripts[task.script], 'node scripts/prepare-marketplace-release.mjs');
+});
+
+
+test('Marketplace task stages only existing Unreleased notes and stops before dependencies or packaging', async t => {
+  const changelog = '# Changelog\r\n\r\n## Unreleased\r\n\r\n### Fixed\r\n\r\n- Repair independent runtime selection.\r\n\r\n## 2.3.3\r\n\r\n- Existing release.\r\n';
+  const f = await fixture(t, { changelog });
+  await assert.rejects(f.invoke(), /review-required:changelog-prepared/);
+  const expected = changelog.replace('## Unreleased\r\n\r\n', `## Unreleased\r\n\r\n## ${version}\r\n\r\n`);
+  assert.equal(await readFile(path.join(f.root, 'CHANGELOG.md'), 'utf8'), expected);
+  assert.equal(f.calls.length, 0);
+  await assert.rejects(readFile(f.output), { code: 'ENOENT' });
+  assert.equal(marketplaceChangelogPreparation(expected, version), null);
+});
+test('Marketplace task refuses empty Unreleased placeholders and does not invent notes', async t => {
+  const changelog = '# Changelog\n\n## Unreleased\n\n### Fixed\n\n- \n';
+  const f = await fixture(t, { changelog });
+  await assert.rejects(f.invoke(), /meaningful notes/);
+  assert.equal(await readFile(path.join(f.root, 'CHANGELOG.md'), 'utf8'), changelog);
+  assert.equal(f.calls.length, 0);
+});
+test('Marketplace task never stages a Changelog in an unreviewed working tree', async t => {
+  const changelog = '# Changelog\n\n## Unreleased\n\n- Real change.\n';
+  const f = await fixture(t, { changelog, dirty: true });
+  await assert.rejects(f.invoke(), /before-dependency-selection/);
+  assert.equal(await readFile(path.join(f.root, 'CHANGELOG.md'), 'utf8'), changelog);
+  assert.equal(f.calls.length, 0);
 });

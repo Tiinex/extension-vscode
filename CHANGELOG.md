@@ -4,6 +4,15 @@ All notable user-visible changes to Tiinex for VS Code are documented here.
 
 ## Unreleased
 
+### Fixed
+
+- Keep explicit Local and recorded Latest development runtime selections independent of the Marketplace dependency lock, while retaining exact installed-version and published-release checks.
+- Bind Outgoing manufacture to the actual selected Core Workspace package identity, including qualified local fallback and carried sources, without requiring the installed extension to use the same release.
+
+### Improved
+
+- Prepare the selected release's Changelog section from reviewed Unreleased notes when needed, stopping for review rather than requiring empty placeholder entries.
+
 ## 0.1.11
 
 ### Fixed

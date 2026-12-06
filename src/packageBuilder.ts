@@ -7,13 +7,13 @@ import * as vscode from 'vscode';
 import { orderedBoundedMap } from './core/orderedBoundedMap';
 import { extensionHostAcceptanceEnabled, recordExtensionHostAcceptanceEvent } from './vscode/extensionHostAcceptance';
 import { preferredNodeExecutable } from './host/nodeExecutable';
-import { manufactureHandoffPackage, manufactureHandoffPackageDetailed, projectHandoffCarrierOutputCollision, projectHandoffParticipants, OperatorContextResult, prepareBundledRuntime, prepareHostCoreRuntime, prepareSelectedHostCoreRuntime, projectHandoffLeaves, projectHandoffEndpoints, projectOperatorContext, projectWorkspacePackageSources, WorkspacePackageSourcesResult } from './tiinex/bootstrap';
+import { manufactureHandoffPackage, manufactureHandoffPackageDetailed, projectHandoffCarrierOutputCollision, projectHandoffParticipants, OperatorContextResult, prepareBundledRuntime, prepareHostCoreRuntime, prepareSelectedHostCoreRuntime, inspectPackageOrientation, projectHandoffLeaves, projectHandoffEndpoints, projectOperatorContext, projectWorkspacePackageSources, WorkspacePackageSourcesResult } from './tiinex/bootstrap';
 import { workspaceCarrierArgs } from './core/packageArgs';
 import { appendHostCarrierProgressionArgs } from './tiinex/hostManufactureContract';
 import { exactRouteByKey, routeChoiceKey } from './core/operatorModel';
 import { repositoryContainsPath, sameRepositoryRoot } from './core/repositoryPath';
 import { presentActionableFindings } from './core/findingPresentation';
-import { extractZipBuffer, readExactZipEntryFromFile } from './host/zip';
+import { extractZipBuffer, readExactZipEntryFromFile, readExactZipEntryFromBuffer, sha256Hex } from './host/zip';
 import { representativeWorkspaceChoicesForRoot } from './core/workspaceChoice';
 import { qualifiedIncomingRootChoices, exactIncomingWorkspaceMap } from './core/incomingWorkspaceMapping';
 import { ParticipantProjection, QualifiedParticipantRole } from './core/participantProjection';
@@ -337,13 +337,18 @@ async function mapBounded<T, R>(items: T[], limit: number, worker: (item: T, ind
   return results;
 }
 
-async function qualifyIncomingWorkspaceSources(runtime: Awaited<ReturnType<typeof prepareBundledRuntime>>, scratch: string, sources: IncomingPackageWorkspaceSource[]): Promise<WorkspaceSource[]> {
+interface PreparedIncomingCoreSource { source: IncomingPackageWorkspaceSource; root: string }
+
+async function qualifyIncomingWorkspaceSources(runtime: Awaited<ReturnType<typeof prepareBundledRuntime>>, scratch: string, sources: IncomingPackageWorkspaceSource[], preparedCore?: PreparedIncomingCoreSource): Promise<WorkspaceSource[]> {
   return mapBounded(sources, 4, async (source, index) => {
     const workspaceId = String(source.workspaceId || '').trim();
     if (!workspaceId || !source.packagePath || !source.archivePath) throw new Error('tiinex.package-builder.incoming-source-invalid');
-    const root = path.join(scratch, `incoming-${index}-${workspaceId.replace(/[^a-z0-9._-]+/gi, '-')}`);
-    const archive = await readExactZipEntryFromFile(source.packagePath, source.archivePath);
-    await extractZipBuffer(archive, root);
+    const prepared = preparedCore?.source === source ? preparedCore : undefined;
+    const root = prepared?.root || path.join(scratch, `incoming-${index}-${workspaceId.replace(/[^a-z0-9._-]+/gi, '-')}`);
+    if (!prepared) {
+      const archive = await readExactZipEntryFromFile(source.packagePath, source.archivePath);
+      await extractZipBuffer(archive, root);
+    }
     const projected = await projectWorkspacePackageSources(runtime, [root]);
     const matches = (projected.candidates || []).filter((item) => item.workspaceId === workspaceId);
     if (projected.status !== 'ready' || matches.length !== 1) throw new Error(`tiinex.package-builder.incoming-source-unqualified:${workspaceId}`);
@@ -684,19 +689,103 @@ async function handoffArgs(selected: WorkspaceSource[], primaryRoute: RouteChoic
   return args;
 }
 
-async function prepareSelectedCoreManufactureRuntime(extensionPath: string, input: PackageBuildInput, scratch: string): Promise<Awaited<ReturnType<typeof prepareBundledRuntime>>> {
-  const override = (input.workspaceSourceOverrides || []).find((item) => String(item.workspaceId || '').trim() === 'core');
-  const incoming = (input.incomingWorkspaceSources || []).find((item) => String(item.workspaceId || '').trim() === 'core');
-  if (override?.root && incoming?.packagePath) throw new Error('tiinex.package-builder.core-source-ambiguous');
-  if (override?.root) return prepareSelectedHostCoreRuntime(extensionPath, String(override.root), openWorkspaceRoots(), nodeExecutable());
-  if (incoming?.packagePath && incoming?.archivePath) {
-    const archive = await readExactZipEntryFromFile(path.resolve(incoming.packagePath), String(incoming.archivePath));
-    const root = path.join(scratch, 'selected-core-runtime');
-    await mkdir(root, { recursive: true });
-    await extractZipBuffer(archive, root);
-    return prepareSelectedHostCoreRuntime(extensionPath, root, openWorkspaceRoots(), nodeExecutable());
+// Match the actual package identity used by Core's manufacture alignment gate,
+// not a convention about the Workspace id or its directory name. Only an
+// explicitly selected Workspace (including a resolved legacy local selection)
+// can choose the manufacture runtime; ambient discovery sources cannot.
+function isCorePackageManifest(bytes: Buffer): boolean {
+  try { return String(JSON.parse(bytes.toString('utf8'))?.name || '').trim() === '@tiinex/core'; }
+  catch { return false; }
+}
+
+interface PreparedManufactureRuntime {
+  runtime: Awaited<ReturnType<typeof prepareBundledRuntime>>;
+  local: PackageWorkspaceSourceOverride[];
+  incoming: IncomingPackageWorkspaceSource[];
+  preparedCore?: PreparedIncomingCoreSource;
+}
+
+async function prepareSelectedCoreManufactureRuntime(extensionPath: string, input: PackageBuildInput, scratch: string): Promise<PreparedManufactureRuntime> {
+  const requested = new Set(input.workspaceIds.map(id => String(id || '').trim()).filter(Boolean));
+  const local = (input.workspaceSourceOverrides || []).filter(item => requested.has(String(item.workspaceId || '').trim()));
+  const incoming = (input.incomingWorkspaceSources || []).filter(item => requested.has(String(item.workspaceId || '').trim()));
+  const supplied = new Set<string>();
+  for (const item of [...local, ...incoming]) {
+    const id = String(item.workspaceId || '').trim();
+    if (supplied.has(id)) throw new Error(`tiinex.package-builder.workspace-source-ambiguous:${id}`);
+    supplied.add(id);
   }
-  return prepareHostCoreRuntime(extensionPath, openWorkspaceRoots(), nodeExecutable());
+  let host: Awaited<ReturnType<typeof prepareBundledRuntime>> | null = null;
+  const hostRuntime = async () => host || (host = await prepareHostCoreRuntime(extensionPath, openWorkspaceRoots(), nodeExecutable()));
+  try {
+    // Legacy callers may supply ids only. Resolve the same qualified local
+    // sources used by buildHandoffPackageFromForm rather than falling back to
+    // an installed runtime when the selected source is actually local Core.
+    if ([...requested].some(id => !supplied.has(id))) {
+      const model = await loadModelWithRuntime(await hostRuntime());
+      for (const source of model.sources) {
+        if (requested.has(source.workspaceId) && !supplied.has(source.workspaceId)) {
+          local.push({ workspaceId: source.workspaceId, root: source.root });
+        }
+      }
+    }
+    const localCore: PackageWorkspaceSourceOverride[] = [];
+    for (const candidate of local) {
+      if (!candidate.root) throw new Error('tiinex.package-builder.workspace-source-override-invalid');
+      try {
+        if (isCorePackageManifest(await readFile(path.join(candidate.root, 'package.json')))) localCore.push(candidate);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+      }
+    }
+    let incomingCore: { source: IncomingPackageWorkspaceSource; archive: Buffer } | null = null;
+    // Read each outer carrier once while determining whether an explicitly
+    // selected archive contains Core. Never execute an ordinary archive just
+    // because its Workspace happens to be named "core".
+    const byCarrier = new Map<string, IncomingPackageWorkspaceSource[]>();
+    for (const candidate of incoming) {
+      if (!candidate.packagePath || !candidate.archivePath) throw new Error('tiinex.package-builder.incoming-source-invalid');
+      const key = path.resolve(candidate.packagePath);
+      byCarrier.set(key, [...(byCarrier.get(key) || []), candidate]);
+    }
+    for (const [packagePath, candidates] of byCarrier) {
+      const carrier = await readFile(packagePath);
+      for (const candidate of candidates) {
+        const archive = await readExactZipEntryFromBuffer(carrier, candidate.archivePath);
+        let manifest: Buffer;
+        try { manifest = await readExactZipEntryFromBuffer(archive, 'package.json'); }
+        catch (error) {
+          if (String((error as Error).message) === 'tiinex.zip.entry-missing:package.json') continue;
+          throw error;
+        }
+        if (!isCorePackageManifest(manifest)) continue;
+        if (incomingCore || localCore.length) throw new Error('tiinex.package-builder.core-source-ambiguous');
+        incomingCore = { source: candidate, archive };
+      }
+    }
+    if (localCore.length > 1) throw new Error('tiinex.package-builder.core-source-ambiguous');
+    if (localCore.length === 1) return { runtime: await prepareSelectedHostCoreRuntime(extensionPath, localCore[0].root, openWorkspaceRoots(), nodeExecutable()), local, incoming };
+    if (incomingCore) {
+      // A selected Core archive is executable source, not a bootstrap merely
+      // by filename. Check the Core-qualified exact Workspace binding and
+      // digest before materializing or executing it. The manufacture gate will
+      // additionally compare the source representation against the runtime.
+      const { source, archive } = incomingCore;
+      const orientation = await inspectPackageOrientation(await hostRuntime(), path.resolve(source.packagePath));
+      const matches = (orientation.workspaces || []).filter(item => item.workspaceId === source.workspaceId);
+      const binding = matches[0];
+      if (orientation.status !== 'ready' || matches.length !== 1 || binding.qualification !== 'qualified' || binding.archivePath !== source.archivePath || binding.archiveSha256 !== sha256Hex(archive) || binding.bindingState !== 'verified' || binding.coverage !== 'complete') {
+        throw new Error(`tiinex.package-builder.core-source-incoming-unqualified:${source.workspaceId}`);
+      }
+      const root = path.join(scratch, 'selected-core-runtime');
+      await mkdir(root, { recursive: true });
+      await extractZipBuffer(archive, root);
+      return { runtime: await prepareSelectedHostCoreRuntime(extensionPath, root, openWorkspaceRoots(), nodeExecutable()), local, incoming, preparedCore: { source, root } };
+    }
+    const fallback = await hostRuntime();
+    host = null; // ownership transfers to the caller
+    return { runtime: fallback, local, incoming };
+  } finally { if (host) await (host as Awaited<ReturnType<typeof prepareBundledRuntime>>).dispose(); }
 }
 
 function participantProjectionFromCoreResult(projection: any): PackageParticipantProjection {
@@ -748,14 +837,15 @@ export async function projectHandoffPackageParticipants(extensionPath: string, i
   let runtime: Awaited<ReturnType<typeof prepareBundledRuntime>> | null = null;
   try {
     reportProgress(input, 'Preparing qualified Core runtime…');
-    runtime = await prepareSelectedCoreManufactureRuntime(extensionPath, input, scratch);
+    const prepared = await prepareSelectedCoreManufactureRuntime(extensionPath, input, scratch);
+    runtime = prepared.runtime;
     const route = routeChoiceFromKey(input.routeId);
     if (route.pointerless || !route.workspaceId || !route.path) {
       return { state: 'not-established', roles: [], detail: 'Pointerless Workspace transport has no Handoff participant projection.', findings: [] };
     }
     reportProgress(input, 'Qualifying selected Workspace sources…');
-    const incomingSources = await qualifyIncomingWorkspaceSources(runtime, scratch, input.incomingWorkspaceSources || []);
-    const overrideSources = await qualifyWorkspaceSourceOverrides(runtime, input.workspaceSourceOverrides || []);
+    const incomingSources = await qualifyIncomingWorkspaceSources(runtime, scratch, prepared.incoming, prepared.preparedCore);
+    const overrideSources = await qualifyWorkspaceSourceOverrides(runtime, prepared.local);
     const discoverySources = await qualifyWorkspaceSourceOverrides(runtime, input.discoveryWorkspaceSourceOverrides || []);
     const sourceById = new Map<string, WorkspaceSource>();
     for (const item of incomingSources) sourceById.set(item.workspaceId, item);
@@ -795,11 +885,12 @@ export async function buildHandoffPackageFromForm(extensionPath: string, input: 
   };
   try {
     reportProgress(input, 'Preparing qualified Core runtime…');
-    runtime = await prepareSelectedCoreManufactureRuntime(extensionPath, input, scratch);
+    const prepared = await prepareSelectedCoreManufactureRuntime(extensionPath, input, scratch);
+    runtime = prepared.runtime;
     checkpoint('qualified-runtime');
     reportProgress(input, 'Qualifying selected Workspace sources…');
-    const incomingSources = await qualifyIncomingWorkspaceSources(runtime, scratch, input.incomingWorkspaceSources || []);
-    const overrideSources = await qualifyWorkspaceSourceOverrides(runtime, input.workspaceSourceOverrides || []);
+    const incomingSources = await qualifyIncomingWorkspaceSources(runtime, scratch, prepared.incoming, prepared.preparedCore);
+    const overrideSources = await qualifyWorkspaceSourceOverrides(runtime, prepared.local);
     const discoverySources = await qualifyWorkspaceSourceOverrides(runtime, input.discoveryWorkspaceSourceOverrides || []);
     const requestedWorkspaceIds = [...new Set(input.workspaceIds.map((item) => String(item || '').trim()).filter(Boolean))].sort();
     const explicitSourceById = new Map<string, WorkspaceSource>();

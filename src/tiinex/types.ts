@@ -52,6 +52,6 @@ export interface LandingPlan {
 export interface OrientResult {
   status?: string;
   ready?: boolean;
-  workspaces?: Array<{ workspaceId?: string; qualification?: string; state?: string }>;
+  workspaces?: Array<{ workspaceId?: string; qualification?: string; state?: string; archivePath?: string; archiveSha256?: string; bindingState?: string; coverage?: string }>;
   [key: string]: unknown;
 }

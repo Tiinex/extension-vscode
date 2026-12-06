@@ -29,10 +29,10 @@ export function presentOperatorError(error: unknown): OperatorErrorPresentation 
     return { cancelled: false, summary: 'A different package already uses this filename. Keep it and choose another destination or carrier name.', detail, code };
   }
   if (/core-package\.(?:lock|version|dependency)/.test(message)) {
-    return { cancelled: false, summary: 'The Core dependency, lockfile and installed runtime do not match. Restore the reviewed package files and run npm ci before rebuilding.', detail, code };
+    return { cancelled: false, summary: 'The selected host Core installation does not qualify. Restore the recorded Local/Latest development installation, or run npm ci with the exact reviewed published dependency lock. Repairing a local installation does not require a new Marketplace release.', detail, code };
   }
   if (/tooling-bootstrap\.runtime-source\.mismatch|core-source-runtime/i.test(message)) {
-    return { cancelled: false, summary: 'The selected Local Core source and the Tooling runtime do not match. Tiinex will not manufacture mixed Core bytes; refresh the selected Local Core source or rebuild/reload the extension runtime.', detail, code };
+    return { cancelled: false, summary: 'The selected Core Workspace and the manufacturing runtime do not match. Tiinex will not manufacture mixed Core bytes; reselect or refresh the exact Workspace source before retrying.', detail, code };
   }
   if (/endpoint-(?:unqualified|ambiguous)|endpoint-reference/i.test(message)) {
     return { cancelled: false, summary: 'The selected Handoff endpoint is no longer uniquely qualified. Refresh the endpoint choices and select it again.', detail, code };
