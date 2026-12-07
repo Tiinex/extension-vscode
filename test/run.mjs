@@ -24,7 +24,7 @@ import { incomingSourceStatus, incomingSourceUnavailableMessage } from '../dist/
 import { artifactCreationReady, requireArtifactCreationReady } from '../dist/core/artifactAuthoringQualification.js';
 import { mergeTransportRouteSelection, selectedTransportRouteIds, transportPrepared, transportPreparedKey } from '../dist/core/transportQueue.js';
 import { gitAutomationBlockerText, gitOperatorResultMarkdown, isTiinexArtifactPath, normalizePostStagePolicy, projectGitOperatorCandidates } from '../dist/core/gitOperator.js';
-import { classifyIncomingMergeConflict, planIncomingFileUnion, renderIncomingTextConflict } from '../dist/core/incomingMerge.js';
+import { classifyIncomingMergeConflict, planIncomingFileUnion, renderIncomingTextConflict, incomingNeedsMergeAnalysis } from '../dist/core/incomingMerge.js';
 import { pruneEmptyReplaceDirectories, restorePrunedReplaceDirectories } from '../dist/core/replaceCleanup.js';
 import { applyEmptyDirectoryCleanup, nestedWorkspaceRootExclusions, planEmptyDirectoryCleanup } from '../dist/core/emptyDirectoryCleanup.js';
 import { planWorkspaceSession, validateWorkspaceTargetMapping } from '../dist/core/workspaceSession.js';
@@ -47,7 +47,7 @@ import { existingCarrierFilenames, inspectCarrierDestination } from '../dist/hos
 import { appendHostCarrierProgressionArgs } from '../dist/tiinex/hostManufactureContract.js';
 import { groupPartyReferenceCandidates, presentPartyReferenceCandidates } from '../dist/vscode/partyReferencePresentation.js';
 import { bootstrapOnlyCarrierKind, nextBootstrapReplacementFilename, nextEmptyHandoffFilename } from '../dist/core/bootstrapReplacement.js';
-import { compareIncomingWorkspaceToLocal, createArtifactDraft, inspectArtifactCreationContract, manufactureHandoffPackage, manufactureHandoffPackageDetailed, parseBootstrapDescriptor, prepareBundledRuntime, prepareHostCoreRuntime, projectArtifactMaterialization, projectArtifactSchemaGuide, runTiinexJson, projectEditorAssistanceText, projectHandoffCarrierMajorFrontier, projectHandoffCarrierOutputCollision, projectHandoffCarrierTransportName, projectHandoffEndpoints, projectOperatorContext, projectPackageTransport, projectStagedValidation, projectTransitionCatalog, projectTransitionNeighborhood, projectWorkspaceCarrierEntry, projectWorkspaceLanding, projectWorkspacePackageSources, projectWorkspaceSessionRoles } from '../dist/tiinex/bootstrap.js';
+import { compareIncomingWorkspaceToLocal, createArtifactDraft, inspectArtifactCreationContract, manufactureHandoffPackage, manufactureHandoffPackageDetailed, parseBootstrapDescriptor, prepareBundledRuntime, prepareHostCoreRuntime, projectArtifactMaterialization, projectArtifactSchemaGuide, runTiinexJson, projectEditorAssistanceText, projectHandoffCarrierMajorFrontier, projectHandoffCarrierOutputCollision, projectHandoffCarrierTransportName, projectHandoffEndpoints, projectOperatorContext, projectPackageTransport, projectStagedValidation, projectTransitionCatalog, projectTransitionNeighborhood, projectWorkspaceCarrierEntry, projectWorkspaceLanding, projectWorkspacePackageSources, projectIndependentWorkspacePackageSources, projectWorkspaceSessionRoles } from '../dist/tiinex/bootstrap.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Windows directory junctions exercise physical alias resolution without
@@ -179,6 +179,46 @@ await test('Operator Party bounded projections run independently with stable ord
   await assert.rejects(orderedBoundedMap([], 0, async (value) => value), /invalid-parallelism/);
 });
 
+await test('Replace skips only an inapplicable merge proof; an eligible Preserve + Merge still needs it', async () => {
+  for (const stage of ['yes','no']) for (const clean of [true,false]) for (const branchDiffers of [true,false]) {
+    assert.equal(incomingNeedsMergeAnalysis('merge',stage,clean,branchDiffers),true);
+    assert.equal(incomingNeedsMergeAnalysis('replace',stage,clean,branchDiffers),stage==='no' && !clean && !branchDiffers);
+  }
+  const fs = await import('node:fs/promises');
+  const apply = await fs.readFile(path.resolve(HERE,'../src/incomingApply.ts'),'utf8');
+  const plan = apply.slice(apply.indexOf('async function preparePlan('),apply.indexOf('async function copyIncomingFiles('));
+  assert.match(plan,/let safePreserveMerge = false;[\s\S]*?if \(needsMergeAnalysis\) \{[\s\S]*?analyzeFileMerge/);
+  assert.match(plan,/preOperationIgnoredPaths = await ignoredPaths/);
+  assert.match(plan,/plan.mutationPrecondition = await mutationPrecondition/);
+  const exact = apply.slice(apply.indexOf('async function exactIncomingCommit('),apply.indexOf('async function chooseStrategy('));
+  assert.ok(exact.indexOf('!tree.has(file)') < exact.indexOf('await hashSnapshotForRepository'));
+});
+
+await test('Independent workspace projection accepts only ordered per-root receipts; legacy combined results are not authority', async () => {
+  const roots = [path.resolve('example-one'), path.resolve('example-two')];
+  const runtime = {root: path.resolve('.'), entrypoint:'tools/tiinex-portable.mjs', nodeExecutable:process.execPath, dispose:async()=>{}};
+  const result = {schema:'tiinex.portable.operation.result.v1',operation:'project-workspace-package-sources',resultSchema:'tiinex.portable.workspace-package-sources.v1',status:'ready',candidates:[],findings:[]};
+  const receipt = {schema:'tiinex.portable.independent-workspace-package-sources.v1',status:'ready',roots:roots.map(root=>({root,result,elapsedMs:1}))};
+  let calls=0;
+  const runner = (value) => async (command,args) => {
+    calls++;
+    assert.deepEqual(args,[runtime.entrypoint,'project-workspace-package-sources',...roots,'--independent-roots','--compact','--phase-timing']);
+    return {code:0,stdout:JSON.stringify(value),stderr:''};
+  };
+  assert.deepEqual(await projectIndependentWorkspacePackageSources(runtime,roots,runner(receipt)),receipt.roots);
+  assert.equal(await projectIndependentWorkspacePackageSources(runtime,roots,runner(result)),null);
+  await assert.rejects(projectIndependentWorkspacePackageSources(runtime,roots,runner({...receipt,roots:[...receipt.roots].reverse()})), /independent-root-receipt-invalid/);
+  await assert.rejects(projectIndependentWorkspacePackageSources(runtime,roots,runner({...receipt,roots:[receipt.roots[0]]})), /independent-receipt-invalid/);
+  await assert.rejects(projectIndependentWorkspacePackageSources(runtime,roots,runner({...receipt,roots:[receipt.roots[0],{root:roots[1],result:{...result,candidates:undefined}}]})), /independent-root-receipt-invalid/);
+  assert.equal(calls,5);
+  const fs = await import('node:fs/promises');
+  const apply = await fs.readFile(path.resolve(HERE,'../src/incomingApply.ts'),'utf8');
+  const body = apply.slice(apply.indexOf('export async function applyIncomingWorkspaces'));
+  assert.ok(body.indexOf('vscode.window.withProgress') < body.indexOf('await prepareHostCoreRuntime'));
+  const tree = await fs.readFile(path.resolve(HERE,'../src/operatorTrees.ts'),'utf8');
+  assert.match(tree,/title: 'Tiinex preparing Incoming review'[\s\S]*?return this.guardIncomingSource\(state\)/);
+});
+
 await test('Incoming Workspace source discovery is bounded, ordered and still rejects ambiguous qualified identities', async () => {
   const fs = await import('node:fs/promises');
   const builder = await fs.readFile(path.resolve(HERE, '../src/packageBuilder.ts'), 'utf8');
@@ -288,7 +328,7 @@ await test('Incoming Replace consumes the same per-root qualification as Incomin
   const builder = await fs.readFile(path.resolve(HERE, '../src/packageBuilder.ts'), 'utf8');
   assert.match(apply, /import \{ loadIncomingLocalWorkspaceChoices, PackageWorkspaceChoice \} from '\.\/packageBuilder'/);
   const body = apply.slice(apply.indexOf('export async function applyIncomingWorkspaces'));
-  assert.match(body, /const locals = await loadIncomingLocalWorkspaceChoices\(extensionPath\)/);
+  assert.match(body, /const locals = await loadIncomingLocalWorkspaceChoices\(extensionPath, runtime\)/);
   assert.doesNotMatch(body, /loadLocalWorkspaceChoices\(extensionPath\)/);
   assert.match(builder, /export async function loadIncomingLocalWorkspaceChoices[\s\S]*?projectWorkspacePackageSources\(runtime, \[root\]\)/);
   assert.match(builder, /exactIncomingWorkspaceMap\(choices\)/); // fail closed on real collisions
@@ -4896,7 +4936,7 @@ await test('Move/Rebase Explorer and Attach to Form expose one qualified Core pl
   const form = await fs.readFile(path.join(root, 'src/vscode/attachFileToForm.ts'), 'utf8');
   assert.match(explorer, /register\('tiinex\.artifact\.moveRebase'/);
   assert.match(explorer, /moveArtifactFromExplorer\(this\.extensionPath/);
-  assert.match(host, /qualifyInstalledCore\(extensionPath\)/);
+  assert.match(host, /qualifyInstalledCore\(extensionPath, { purpose: 'host-operation' }\)/);
   assert.match(host, /projectPortableLineageMaintenance\(/);
   assert.match(host, /inspectPortableAssetRelocationWorkspace\(/);
   assert.match(host, /applyPortableLineageMaintenancePlan\(/);

@@ -116,3 +116,13 @@ export function planIncomingFileUnion(input: IncomingFileUnionPlanInput): Incomi
     blockedConflicts: [...new Set(blockedConflicts)].sort()
   };
 }
+
+/**
+ * Replace does not consume merge topology or overlap proofs. Only compute
+ * them for an actual Merge or when Preserve + Merge is an eligible choice
+ * for a dirty Replace. A later change of Git state cannot turn an absent
+ * merge proof into permission to preserve; the caller rechecks Git state.
+ */
+export function incomingNeedsMergeAnalysis(strategy: 'merge' | 'replace', stagePolicy: 'yes' | 'no', clean: boolean, branchDiffers: boolean): boolean {
+  return strategy === 'merge' || (stagePolicy === 'no' && !clean && !branchDiffers);
+}

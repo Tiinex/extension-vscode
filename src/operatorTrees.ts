@@ -1,3 +1,4 @@
+import { orderedBoundedMap } from './core/orderedBoundedMap';
 import path from 'node:path';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
@@ -2735,7 +2736,11 @@ Tiinex will open a dedicated temporary multi-root workspace in a new VS Code win
     if (this.incomingWorkspacePickBusy.has(selectionKey)) return;
     this.incomingWorkspacePickBusy.add(selectionKey);
     try {
-    if (!(await this.guardIncomingSource(state))) return;
+    const current = await vscode.window.withProgress(
+      { location: vscode.ProgressLocation.Notification, title: 'Tiinex preparing Incoming review', cancellable: false },
+      async (progress) => { progress.report({ message: 'Verifying carrier source...' }); return this.guardIncomingSource(state); }
+    );
+    if (!current) return;
     let workspaceIds: string[];
     if (node?.data.workspaceId) workspaceIds = [node.data.workspaceId];
     else {
@@ -5291,11 +5296,11 @@ The Handoff can remain schema-valid, but Core can materialize semantic endpoint 
       // innocent-looking "unavailable" Workspace deltas. The tree must use
       // the same composed runtime as Replace/Initialize and surface a real
       // runtime blocker if that shared boundary cannot qualify.
-      const local = await loadIncomingLocalWorkspaceChoices(this.extensionPath);
-      const localById = new Map(local.map((item) => [item.workspaceId, item]));
       const runtime = await prepareHostCoreRuntime(this.extensionPath, localRoots, nodeExecutable());
       try {
-        const entries = await Promise.all(index.workspaces.map(async (workspace): Promise<[string, WorkspaceDeltaView]> => {
+        const local = await loadIncomingLocalWorkspaceChoices(this.extensionPath, runtime);
+        const localById = new Map(local.map((item) => [item.workspaceId, item]));
+        const entries = await orderedBoundedMap(index.workspaces, 3, async (workspace): Promise<[string, WorkspaceDeltaView]> => {
           const match = localById.get(workspace.workspaceId);
           if (!match) return [workspace.workspaceId, { state: 'local-missing', added: 0, modified: 0, removed: 0, incomingPaths: new Set<string>() }];
           try {
@@ -5319,7 +5324,7 @@ The Handoff can remain schema-valid, but Core can materialize semantic endpoint 
           } catch {
             return [workspace.workspaceId, { state: 'unavailable', added: 0, modified: 0, removed: 0, incomingPaths: new Set<string>() }];
           }
-        }));
+        });
         return { workspaces: new Map(entries) };
       } finally { await runtime.dispose(); }
     })();

@@ -797,6 +797,21 @@ export async function projectWorkspacePackageSources(runtime: PackageRuntime, ro
 }
 
 
+/** One initialized Core runtime; each root retains its own qualification receipt.
+ * Older compatible runtimes may return their ordinary combined projection when
+ * they do not recognize this opt-in flag. Never consume that as scoped evidence.
+ */
+export async function projectIndependentWorkspacePackageSources(runtime: PackageRuntime, roots: string[], runner: ProcessRunner = runProcess): Promise<Array<{ root: string; result: WorkspacePackageSourcesResult; elapsedMs?: number }> | null> {
+  const result = await runTiinexJson<any>(runtime, ['project-workspace-package-sources', ...roots, '--independent-roots', '--compact', '--phase-timing'], runner);
+  if (result?.schema === 'tiinex.portable.operation.result.v1' && result?.operation === 'project-workspace-package-sources' && result?.resultSchema === 'tiinex.portable.workspace-package-sources.v1') return null;
+  if (result?.schema !== 'tiinex.portable.independent-workspace-package-sources.v1' || result.status !== 'ready' || !Array.isArray(result.roots) || result.roots.length !== roots.length) throw new Error('tiinex.workspace-package-sources.independent-receipt-invalid');
+  for (let i=0; i<roots.length; i++) {
+    const item=result.roots[i];
+    if (!item || typeof item.root !== 'string' || path.resolve(item.root) !== path.resolve(roots[i]) || item.result?.schema !== 'tiinex.portable.operation.result.v1' || item.result?.operation !== 'project-workspace-package-sources' || item.result?.resultSchema !== 'tiinex.portable.workspace-package-sources.v1' || !Array.isArray(item.result?.candidates) || !Array.isArray(item.result?.findings)) throw new Error('tiinex.workspace-package-sources.independent-root-receipt-invalid');
+  }
+  return result.roots;
+}
+
 export async function projectOperatorContext(runtime: PackageRuntime, roots: string[], repositories: unknown = null, runner: ProcessRunner = runProcess): Promise<OperatorContextResult> {
   if (!roots.length) throw new Error('tiinex.operator-context.workspace-required');
   const scratch = await mkdtemp(path.join(os.tmpdir(), 'tiinex-vscode-operator-context-'));

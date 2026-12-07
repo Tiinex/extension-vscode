@@ -8,6 +8,10 @@ All notable user-visible changes to Tiinex for VS Code are documented here.
 
 - Keep ordinary host operations, including post-stage Git automation, independent of temporary Core release-lock version drift while preserving exact Marketplace qualification and operation-level failure boundaries.
 
+### Improved
+
+- Show Incoming review and Replace progress before runtime preparation, reuse the selected runtime for independent Workspace mapping, and avoid inapplicable Merge analysis during Replace. Record phase timings without relaxing carrier, Git or ignored-path checks.
+
 ## 0.1.12
 
 ### Fixed

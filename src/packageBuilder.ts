@@ -7,7 +7,7 @@ import * as vscode from 'vscode';
 import { orderedBoundedMap } from './core/orderedBoundedMap';
 import { extensionHostAcceptanceEnabled, recordExtensionHostAcceptanceEvent } from './vscode/extensionHostAcceptance';
 import { preferredNodeExecutable } from './host/nodeExecutable';
-import { manufactureHandoffPackage, manufactureHandoffPackageDetailed, projectHandoffCarrierOutputCollision, projectHandoffParticipants, OperatorContextResult, prepareBundledRuntime, prepareHostCoreRuntime, prepareSelectedHostCoreRuntime, inspectPackageOrientation, projectHandoffLeaves, projectHandoffEndpoints, projectOperatorContext, projectWorkspacePackageSources, WorkspacePackageSourcesResult } from './tiinex/bootstrap';
+import { manufactureHandoffPackage, manufactureHandoffPackageDetailed, projectHandoffCarrierOutputCollision, projectHandoffParticipants, OperatorContextResult, prepareBundledRuntime, prepareHostCoreRuntime, prepareSelectedHostCoreRuntime, inspectPackageOrientation, projectHandoffLeaves, projectHandoffEndpoints, projectOperatorContext, projectWorkspacePackageSources, projectIndependentWorkspacePackageSources, WorkspacePackageSourcesResult, PackageRuntime } from './tiinex/bootstrap';
 import { workspaceCarrierArgs } from './core/packageArgs';
 import { appendHostCarrierProgressionArgs } from './tiinex/hostManufactureContract';
 import { exactRouteByKey, routeChoiceKey } from './core/operatorModel';
@@ -260,40 +260,39 @@ export async function qualifyLocalWorkspaceChoice(extensionPath: string, rootVal
  * choosing a different local target for Replace. Every included local source
  * remains individually Core-qualified and ambiguous identities fail closed.
  */
-export async function loadIncomingLocalWorkspaceChoices(extensionPath: string): Promise<PackageWorkspaceChoice[]> {
+export async function loadIncomingLocalWorkspaceChoices(extensionPath: string, selectedRuntime?: PackageRuntime): Promise<PackageWorkspaceChoice[]> {
   const started = Date.now();
   const roots = [...new Set(openWorkspaceRoots().map((item) => path.resolve(item)))];
   if (!roots.length) return [];
-  const runtime = await prepareHostCoreRuntime(extensionPath, roots);
+  const runtime = selectedRuntime || await prepareHostCoreRuntime(extensionPath, roots);
   const runtimeReadyMs = Date.now() - started;
   try {
-    // Root qualification is independent, and every projection runs in its own
-    // Core subprocess. Keep concurrency bounded and order stable; never merge
-    // different roots into a single operator context or guess their identities.
     const coreTimesMs: number[] = [];
-    const rootChoices = await orderedBoundedMap(roots, 3, async (root) => {
+    function scopedChoices(root: string, projected: WorkspacePackageSourcesResult): PackageWorkspaceChoice[] {
+      if (projected.status !== 'ready' || (projected.findings || []).some((f) => f.severity === 'error')) return [];
+      return qualifiedIncomingRootChoices(root, projected.candidates || []);
+    }
+    // One initialized runtime, no merged root namespace. A legacy runtime
+    // returns no independent receipt; then use the exact previous per-root path.
+    const batch = roots.length > 1 ? await projectIndependentWorkspacePackageSources(runtime, roots) : null;
+    const rootChoices = batch ? batch.map(({root,result,elapsedMs}) => {
+      if (typeof elapsedMs === 'number') coreTimesMs.push(elapsedMs);
+      return scopedChoices(root,result);
+    }) : await orderedBoundedMap(roots, 3, async (root) => {
       const rootStarted = Date.now();
-      try {
-        // A blocked root is not a qualified local match; a runtime/process error
-        // is distinct and must still propagate rather than be hidden as no match.
-        const projected: WorkspacePackageSourcesResult = await projectWorkspacePackageSources(runtime, [root]);
-        if (projected.status !== 'ready' || (projected.findings || []).some((f) => f.severity === 'error')) return [];
-        // The operation is Core-scoped to [root]. A candidate's rootPath is a
-        // Workspace-relative snapshot entrypoint (usually '.') and cannot
-        // identify an absolute VS Code host root. Never compare it with root.
-        return qualifiedIncomingRootChoices(root, projected.candidates || []);
-      } finally { coreTimesMs.push(Date.now() - rootStarted); }
+      try { return scopedChoices(root, await projectWorkspacePackageSources(runtime, [root])); }
+      finally { coreTimesMs.push(Date.now() - rootStarted); }
     });
     const choices = rootChoices.flat();
-    exactIncomingWorkspaceMap(choices); // fail closed on duplicate qualified identities
-    const sortedMs = [...coreTimesMs].sort((a, b) => a - b);
-    const p95 = sortedMs.length ? sortedMs[Math.ceil(sortedMs.length * 0.95) - 1] : 0;
-    console.info(`Tiinex Workspace source discovery: ${roots.length} roots, ${choices.length} qualified Workspaces in ${Date.now() - started} ms (runtime preparation ${runtimeReadyMs} ms; Core subprocess concurrency 3, per-root min ${sortedMs[0] || 0} ms, p95 ${p95} ms, max ${sortedMs[sortedMs.length - 1] || 0} ms)`);
+    exactIncomingWorkspaceMap(choices);
+    const sortedMs = [...coreTimesMs].sort((a,b) => a-b);
+    const p95 = sortedMs.length ? sortedMs[Math.ceil(sortedMs.length * 0.95)-1] : 0;
+    console.info(`Tiinex Workspace source discovery: ${roots.length} roots, ${choices.length} qualified Workspaces in ${Date.now()-started} ms (runtime preparation ${runtimeReadyMs} ms; ${batch ? 'one Core process' : 'legacy independent subprocesses, concurrency 3'}; per-root min ${sortedMs[0] || 0} ms, p95 ${p95} ms, max ${sortedMs[sortedMs.length-1] || 0} ms)`);
     return choices;
-  } finally { await runtime.dispose(); }
+  } finally { if (!selectedRuntime) await runtime.dispose(); }
 }
 
-/** General-purpose authoring/local picker. Uses the same Core-qualified, one-root-at-a-time
+/** General-purpose authoring/local picker. Uses the same independently Core-qualified per-root
  * projection as Incoming. Unrelated uninitialized/plain VS Code folder roots do
  * not invalidate a valid Tiinex Workspace. Workspace identity and duplicate
  * qualification remain strict; this never falls back to filesystem name guesses.
