@@ -311,7 +311,7 @@ export async function prepareHostCoreRuntime(extensionPath: string, candidateRoo
 
 export async function prepareBundledRuntime(extensionPath: string, nodeExecutable = preferredNodeExecutable(), contentRoots: string[] = []): Promise<PackageRuntime> {
   const mode = await dependencyModeRuntime(extensionPath);
-  const binding = await qualifyInstalledCore(extensionPath);
+  const binding = await qualifyInstalledCore(extensionPath, { purpose: 'host-operation' });
   return { root: binding.root, entrypoint: binding.entrypoint, nodeExecutable, contentRoots: normalizeContentRoots([...contentRoots, ...mode.contentRoots]), compositionRoot: extensionPath, dispose: async () => undefined };
 }
 
@@ -360,7 +360,12 @@ export interface GitCommitProvenanceResult {
 export async function projectGitCommitProvenance(runtime: PackageRuntime, root: string, repositoryLabel = '', runner: ProcessRunner = runProcess): Promise<GitCommitProvenanceResult> {
   const args = ['project-git-commit-provenance', root, '--json', '--compact'];
   if (repositoryLabel.trim()) args.push('--label', repositoryLabel.trim());
-  return runTiinexJson<GitCommitProvenanceResult>(runtime, args, runner);
+  const result = await runTiinexJson<GitCommitProvenanceResult>(runtime, args, runner);
+  if (result?.schema !== 'tiinex.git.commit-provenance.v1' || result.status !== 'ready' ||
+      typeof result.message !== 'string' || !result.message.trim() || !Array.isArray(result.entries)) {
+    throw new Error('tiinex.git.commit-provenance.projection-unqualified');
+  }
+  return result;
 }
 
 

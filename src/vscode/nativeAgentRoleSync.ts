@@ -26,7 +26,7 @@ export function registerTiinexNativeAgentRoleSync(context: vscode.ExtensionConte
       const rel = path.relative(w.uri.fsPath, file.fsPath);
       return rel && rel !== '..' && !rel.startsWith('..'+path.sep) && !path.isAbsolute(rel);
     })) throw new Error('tiinex.agent-sync.role-outside-open-workspaces');
-    const core = await qualifyInstalledCore(extensionPath);
+    const core = await qualifyInstalledCore(extensionPath, { purpose: 'host-operation' });
     const run = async (mode: 'plan' | 'apply', expected = ''): Promise<SyncReceipt> => {
       const args = [core.entrypoint, 'agent-role-sync', '--workspace', folder.uri.fsPath,
         '--role', file.fsPath, '--mode', mode, '--compact'];

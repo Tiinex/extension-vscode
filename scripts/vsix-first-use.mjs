@@ -153,7 +153,7 @@ export async function verifyVsixFirstUse(bytes) {
   try {
     await zip.extractZipBuffer(bytes, scratch);
     const root = path.join(scratch, 'extension');
-    const binding = await qualifyInstalledCore(root);
+    const binding = await qualifyInstalledCore(root, { purpose: 'package-qualification' });
     qualifyVsixReleaseCoreBinding(binding, { release: true });
     // Do not accept a fallback resolution outside the extracted extension.
     if (path.resolve(binding.root) !== path.join(root, 'node_modules', '@tiinex', 'core')) throw new Error('tiinex.vsix.first-use.external-core-binding');

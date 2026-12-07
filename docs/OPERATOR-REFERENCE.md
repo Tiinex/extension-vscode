@@ -73,7 +73,7 @@ Role/identity presentation scans every qualified local Workspace plus every open
 
 ## Runtime/package boundary
 
-The historical tracked `shared-core/` snapshot and Site-coupled `sync:shared-core` path have been removed. The extension declares exact published production dependencies. The manifest and lockfile pin the reviewed production composition:
+The historical tracked `shared-core/` snapshot and Site-coupled `sync:shared-core` path have been removed. The extension declares exact published production dependencies. The manifest and lockfile pin the reviewed production composition (historical example below; read the actual current manifests for release qualification). Ordinary host operations run the actual direct installation independently of transient manifest/lock version differences, or the explicitly selected Local source. An open sibling Core repository does not replace the installed runtime merely because versions match. The actual operation must still return its qualified result; the strict package/release audit is separate and must not accept drift.
 
 ```json
 "@tiinex/core": "0.59.0",
@@ -81,7 +81,7 @@ The historical tracked `shared-core/` snapshot and Site-coupled `sync:shared-cor
 "@tiinex/native": "0.2.0"
 ```
 
-VS Code resolves only the public `@tiinex/core/portable-entry` export (plus the public `package.json` export for version qualification). It does not import private Core source paths and does not ask Core to add new subpaths merely to reproduce the old copied tree.
+VS Code resolves only the public `@tiinex/core/portable-entry` export (plus the public `package.json` export for actual package identity and separate release qualification). It does not import private Core source paths and does not ask Core to add new subpaths merely to reproduce the old copied tree.
 
 Parity evidence for this migration is repository-local and mechanical: the former snapshot's 480 `runtime/src` files were byte-identical to the corresponding carried Core 0.1.1 files, its portable entrypoint was byte-identical, and both operation catalogs exposed the same 70 operations. The VSIX includes the installed `@tiinex/core` runtime and the declared Native and Interop OpenAI content packages under `extension/node_modules/@tiinex/`. Release qualification requires the actual published dependency composition and isolated first-use checks; local source-based test fixtures are not a Marketplace release.
 

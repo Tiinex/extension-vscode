@@ -15,7 +15,7 @@ export function registerTiinexNativeAgentDiscovery(context: vscode.ExtensionCont
       const query = String(requested || '');
       if (query.length > 120) throw new Error('tiinex.agent-discovery.query-too-long');
       if (!vscode.workspace.isTrusted) throw new Error('tiinex.agent-discovery.workspace-untrusted');
-      const binding = await qualifyInstalledCore(extensionPath);
+      const binding = await qualifyInstalledCore(extensionPath, { purpose: 'host-operation' });
       const args = [binding.entrypoint, 'inspect-agent-capabilities', '--compact'];
       if (query) args.push('--query', query);
       const receipt = await runProcess(preferredNodeExecutable(), args, { cwd: binding.root, env: nodeProcessEnvironment() });

@@ -4,11 +4,13 @@ import os from 'node:os';
 import Module, { createRequire } from 'node:module';
 import { mkdtemp, mkdir, writeFile, readFile, cp, rm, appendFile } from 'node:fs/promises';
 import { test } from 'node:test';
+import { execFileSync } from 'node:child_process';
 import { qualifyVsixReleaseCoreBinding } from '../scripts/vsix-release-policy.mjs';
 
 const require = createRequire(import.meta.url);
 const { qualifyInstalledCore } = require('../dist/host/corePackageBinding.js');
-const { prepareBundledRuntime, preparePackageRuntimeWithRecovery, runTiinexJson, manufactureHandoffPackage } = require('../dist/tiinex/bootstrap.js');
+const { prepareBundledRuntime, preparePackageRuntimeWithRecovery, runTiinexJson, manufactureHandoffPackage, projectGitCommitProvenance } = require('../dist/tiinex/bootstrap.js');
+const { prepareReviewedStagedCommit, commitPreparedReviewedStaged } = require('../dist/host/git.js');
 const { readExactZipEntryFromFile, sha256Hex } = require('../dist/host/zip.js');
 const json = async (target, value) => writeFile(target, JSON.stringify(value, null, 2) + '\n');
 const getJson = async target => JSON.parse(await readFile(target, 'utf8'));
@@ -91,6 +93,124 @@ test('Published still rejects stale lock, wrong installed version and missing lo
   assert.equal(qualifyVsixReleaseCoreBinding(selected, { release: true }).releaseQualified, true);
   await rm(f.lockPath);
   await assert.rejects(qualifyInstalledCore(f.root), /lockfile-missing/);
+});
+
+// Host selection never requires a release-ready working tree, including the
+// Marketplace layout without a .git checkout. Package qualification does.
+test('host selects the actual installation across lock and mode drift, without relaxing release qualification', async t => {
+  const f = await modeFixture(t);
+  const host = { purpose: 'host-operation' };
+  const manifestPath = path.join(f.installed, 'package.json');
+  const actual = await getJson(manifestPath);
+  actual.version = '0.63.0';
+  await json(manifestPath, actual);
+  const lock = { packages: { '': { dependencies: { [coreName]: '0.62.0' } }, [`node_modules/${coreName}`]: { version: '0.62.0' } } };
+  await json(f.lockPath, lock);
+  const originalLock = await readFile(f.lockPath);
+  const originalManifest = await readFile(path.join(f.root, 'package.json'));
+  for (const mode of [null, { mode: 'published' }, { mode: 'all-latest', installedCoreVersion: '0.61.0' }]) {
+    if (mode) await f.select(mode);
+    const binding = await qualifyInstalledCore(f.root, host);
+    assert.equal(binding.root, f.installed);
+    assert.equal(binding.version, '0.63.0');
+    assert.equal(binding.lockedVersion, '0.62.0');
+    assert.notEqual(binding.bindingMode, 'installed-package');
+    assert.throws(() => qualifyVsixReleaseCoreBinding(binding, { release: true }), /sibling-core-not-published/);
+    await assert.rejects(qualifyInstalledCore(f.root), /version-mismatch/);
+    const runtime = await prepareBundledRuntime(f.root, process.execPath);
+    assert.equal(runtime.root, f.installed);
+    await runtime.dispose();
+  }
+  assert.deepEqual(await readFile(f.lockPath), originalLock);
+  assert.deepEqual(await readFile(path.join(f.root, 'package.json')), originalManifest);
+  await f.select({ mode: 'published' });
+  // Half-completed dependency selection must not cause another global stop.
+  for (const value of ['{', JSON.stringify({ packages: {} }), JSON.stringify({ packages: { ...lock.packages, '': { dependencies: { [coreName]: '0.61.0' } } } })]) {
+    await writeFile(f.lockPath, value);
+    assert.equal((await qualifyInstalledCore(f.root, host)).root, f.installed);
+    await assert.rejects(qualifyInstalledCore(f.root));
+  }
+  await rm(f.lockPath);
+  assert.equal((await qualifyInstalledCore(f.root, host)).version, '0.63.0');
+  await assert.rejects(qualifyInstalledCore(f.root), /lockfile-missing/);
+  // Explicit local selection still means exactly that source, not a fallback.
+  await f.select({ mode: 'all-local', coreRoot: '../core' });
+  assert.equal((await qualifyInstalledCore(f.root, host)).root, f.local);
+  await rm(path.join(f.local, 'tools', 'tiinex-portable.mjs'));
+  await assert.rejects(qualifyInstalledCore(f.root, host));
+  await f.select({ mode: 'published' });
+  await json(manifestPath, { ...actual, name: 'not-core' });
+  await assert.rejects(qualifyInstalledCore(f.root, host), /name-mismatch/);
+  await json(manifestPath, { ...actual, version: '' });
+  await assert.rejects(qualifyInstalledCore(f.root, host), /version-missing/);
+  await json(manifestPath, actual);
+  await rm(path.join(f.installed, 'tools', 'tiinex-portable.mjs'));
+  await assert.rejects(qualifyInstalledCore(f.root, host), /unavailable/);
+});
+
+test('host refuses a mismatched physical package or missing direct installation', async t => {
+  const f = await modeFixture(t);
+  const host = { purpose: 'host-operation' };
+  // Node can otherwise resolve a matching ancestor package when the direct
+  // installation is absent. This is not a qualified host coordinate.
+  const parentPackage = path.join(path.dirname(f.root), 'node_modules', '@tiinex', 'core');
+  await mkdir(path.dirname(parentPackage), { recursive: true });
+  await cp(f.installed, parentPackage, { recursive: true });
+  await rm(f.installed, { recursive: true, force: true });
+  await assert.rejects(qualifyInstalledCore(f.root, host), /direct-installation-missing|unavailable/);
+});
+
+test('post-stage preparation and local commits use actual Core through release drift, not a synthetic provenance fallback', async t => {
+  const scratch = await mkdtemp(path.join(os.tmpdir(), 'tiinex-stage-runtime-drift-'));
+  t.after(() => rm(scratch, { recursive: true, force: true }));
+  const extension = path.join(scratch, 'marketplace-extension');
+  const donor = path.dirname(require.resolve(`${coreName}/package.json`));
+  const installed = path.join(extension, 'node_modules', '@tiinex', 'core');
+  await mkdir(path.dirname(installed), { recursive: true });
+  await cp(donor, installed, { recursive: true });
+  const actualVersion = (await getJson(path.join(installed, 'package.json'))).version;
+  const expectedVersion = actualVersion === '0.62.0' ? '0.63.0' : '0.62.0';
+  await json(path.join(extension, 'package.json'), { dependencies: { [coreName]: expectedVersion } });
+  const lockPath = path.join(extension, 'package-lock.json');
+  await json(lockPath, { packages: { '': { dependencies: { [coreName]: expectedVersion } }, [`node_modules/${coreName}`]: { version: expectedVersion } } });
+  const lockBytes = await readFile(lockPath);
+  await assert.rejects(qualifyInstalledCore(extension), /version-mismatch/);
+  const runtime = await prepareBundledRuntime(extension, process.execPath);
+  t.after(() => runtime.dispose());
+  assert.equal(runtime.root, installed);
+  const git = (root, ...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim();
+  for (const id of ['core', 'native', 'business']) {
+    const root = path.join(scratch, id);
+    await mkdir(path.join(root, '.topics'), { recursive: true });
+    git(root, 'init', '-q');
+    git(root, 'config', 'user.name', 'Fixture');
+    git(root, 'config', 'user.email', 'fixture@example.invalid');
+    await writeFile(path.join(root, 'README.md'), '# Fixture\n');
+    git(root, 'add', '.');
+    git(root, 'commit', '-qm', 'Baseline');
+    await writeFile(path.join(root, '.topics', '001-update.trace.md'), '- Current Schema: tiinex.topic.v1\n');
+    git(root, 'add', '.topics/001-update.trace.md');
+    const stagedBefore = git(root, 'write-tree');
+    const prepared = await prepareReviewedStagedCommit(root, process.execPath, {
+      stageAll: false, requireNoUnstaged: true, requireQualifiedTiinex: false,
+      requirePushSafety: false, requireNoConflictMarkers: true,
+      deriveMessage: async () => (await projectGitCommitProvenance(runtime, root, id)).message
+    });
+    assert.match(prepared.message, new RegExp(`^Tiinex: Update ${id}`));
+    assert.match(prepared.message, /001-update\.trace\.md/);
+    assert.equal(git(root, 'write-tree'), stagedBefore);
+    const commit = await commitPreparedReviewedStaged(root, prepared, prepared.message);
+    assert.equal(git(root, 'rev-parse', 'HEAD'), commit.commitSha);
+    assert.equal(git(root, 'rev-parse', 'HEAD^{tree}'), stagedBefore);
+    assert.equal(git(root, 'status', '--porcelain'), '');
+  }
+  assert.deepEqual(await readFile(lockPath), lockBytes);
+  assert.equal((await getJson(path.join(installed, 'package.json'))).version, actualVersion);
+  // A genuinely unsupported response still stops preparation, even though
+  // runtime selection itself deliberately does not enforce version equality.
+  for (const invalid of [{ status: 'blocked', message: 'do not use' }, { schema: 'unknown', status: 'ready', message: 'wrong contract', entries: [] }, { schema: 'tiinex.git.commit-provenance.v1', status: 'ready', message: '', entries: [] }]) {
+    await assert.rejects(projectGitCommitProvenance(runtime, scratch, 'fixture', async () => ({ code: 0, stdout: JSON.stringify(invalid), stderr: '' })), /projection-unqualified/);
+  }
 });
 
 // Real Core/host bridge integration. Use the already installed, qualified

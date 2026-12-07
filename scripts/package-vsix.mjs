@@ -25,7 +25,7 @@ const table=(()=>{const t=new Uint32Array(256);for(let n=0;n<256;n++){let c=n;fo
 await rm(OUT, { force: true });
 
 const { qualifyInstalledCore } = require('../dist/host/corePackageBinding.js');
-const binding = await qualifyInstalledCore(ROOT);
+const binding = await qualifyInstalledCore(ROOT, { purpose: 'package-qualification' });
 const releaseQualification = qualifyVsixReleaseCoreBinding(binding, { release: process.env.TIINEX_VSIX_RELEASE === '1' });
 const coreRoot = binding.root;
 const corePackage = JSON.parse(await readFile(binding.packageJsonPath, 'utf8'));

@@ -4,6 +4,10 @@ All notable user-visible changes to Tiinex for VS Code are documented here.
 
 ## Unreleased
 
+### Fixed
+
+- Keep ordinary host operations, including post-stage Git automation, independent of temporary Core release-lock version drift while preserving exact Marketplace qualification and operation-level failure boundaries.
+
 ## 0.1.12
 
 ### Fixed

@@ -2,6 +2,8 @@ import path from 'node:path';
 import { readFile, access, stat, realpath } from 'node:fs/promises';
 
 
+export interface CorePackageBindingOptions { purpose?: 'host-operation' | 'package-qualification' }
+
 interface CoreDependencyModeState { mode: 'local' | 'published' | 'latest-development'; coreRoot?: string; installedCoreVersion?: string }
 async function dependencyMode(extensionPath: string): Promise<{ checkoutRoot: string; state: CoreDependencyModeState | null }> {
   let checkoutRoot: string;
@@ -36,7 +38,7 @@ export interface CorePackageBinding {
   declaredRange: string;
   lockedVersion: string;
   version: string;
-  bindingMode: 'sibling-source' | 'installed-package' | 'installed-development';
+  bindingMode: 'sibling-source' | 'installed-package' | 'installed-development' | 'installed-runtime-drift';
 }
 
 async function hasGitMetadata(target: string): Promise<boolean> {
@@ -80,7 +82,7 @@ async function qualifySiblingCoreSource(
  * development may instead bind directly to the sibling Core source checkout;
  * that is still one Core implementation, not extension-owned semantics.
  */
-export async function qualifyInstalledCore(extensionPath: string): Promise<CorePackageBinding> {
+async function qualifyExactCore(extensionPath: string): Promise<CorePackageBinding> {
   const name = '@tiinex/core';
   const manifest = JSON.parse(await readFile(path.join(extensionPath, 'package.json'), 'utf8'));
   const declaredRange = String(manifest.dependencies?.[name] || '').trim();
@@ -109,17 +111,8 @@ export async function qualifyInstalledCore(extensionPath: string): Promise<CoreP
     if (!lockedVersion || record?.link === true) throw new Error('tiinex.core-package.locked-version-missing');
   }
 
-  let packageJsonPath: string;
-  let entrypoint: string;
-  try {
-    packageJsonPath = require.resolve(`${name}/package.json`, { paths: [extensionPath] });
-    entrypoint = require.resolve(`${name}/portable-entry`, { paths: [extensionPath] });
-  } catch (error) {
-    throw new Error(`tiinex.core-package.unavailable:${error instanceof Error ? error.message : String(error)}`);
-  }
-  const corePackage = JSON.parse(await readFile(packageJsonPath, 'utf8'));
-  if (corePackage.name !== name) throw new Error('tiinex.core-package.name-mismatch');
-  const version = String(corePackage.version || '').trim();
+  const installed = await readInstalledCore(extensionPath);
+  const { root, entrypoint, packageJsonPath, version } = installed;
   const expectedVersion = recordedLatestVersion || lockedVersion;
   if (version !== expectedVersion) {
     if (mode.state?.mode === 'published' || latestDevelopment) throw new Error(`tiinex.core-package.version-mismatch:${version || 'unknown'}:${expectedVersion}`);
@@ -127,9 +120,74 @@ export async function qualifyInstalledCore(extensionPath: string): Promise<CoreP
     if (sibling) return sibling;
     throw new Error(`tiinex.core-package.version-mismatch:${version || 'unknown'}:${lockedVersion}`);
   }
+  return { root, entrypoint, packageJsonPath, declaredRange, lockedVersion, version, bindingMode: latestDevelopment ? 'installed-development' : 'installed-package' };
+}
+
+/** The executable must actually belong to the resolved Core package. This
+ * check is shared by ordinary host execution and strict package qualification.
+ * Version/lock equality is not used as a substitute for package identity.
+ */
+async function readInstalledCore(extensionPath: string): Promise<Pick<CorePackageBinding, 'root' | 'entrypoint' | 'packageJsonPath' | 'version'>> {
+  const name = '@tiinex/core';
+  let packageJsonPath: string;
+  let entrypoint: string;
+  try {
+    packageJsonPath = await realpath(require.resolve(`${name}/package.json`, { paths: [extensionPath] }));
+    entrypoint = await realpath(require.resolve(`${name}/portable-entry`, { paths: [extensionPath] }));
+  } catch (error) {
+    throw new Error(`tiinex.core-package.unavailable:${error instanceof Error ? error.message : String(error)}`);
+  }
+  const corePackage = JSON.parse(await readFile(packageJsonPath, 'utf8'));
+  if (corePackage.name !== name) throw new Error('tiinex.core-package.name-mismatch');
+  const version = String(corePackage.version || '').trim();
+  if (!version) throw new Error('tiinex.core-package.version-missing');
   const root = path.dirname(packageJsonPath);
+  // Resolve only the actual direct installation (which may be a deliberately
+  // installed link). Do not silently use an ancestor's node_modules or an
+  // arbitrary open Workspace, even when its version happens to match.
+  let directRoot: string;
+  try { directRoot = await realpath(path.join(extensionPath, 'node_modules', '@tiinex', 'core')); }
+  catch { throw new Error('tiinex.core-package.direct-installation-missing'); }
+  if (path.relative(directRoot, root) !== '') throw new Error('tiinex.core-package.installed-root-mismatch');
   const relative = path.relative(root, entrypoint);
   if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw new Error('tiinex.core-package.entrypoint-outside-package');
+  if (!(await stat(entrypoint)).isFile()) throw new Error('tiinex.core-package.entrypoint-not-file');
   await access(entrypoint);
-  return { root, entrypoint, packageJsonPath, declaredRange, lockedVersion, version, bindingMode: latestDevelopment ? 'installed-development' : 'installed-package' };
+  return { root, entrypoint, packageJsonPath, version };
+}
+
+/** Package qualification and ordinary runtime selection have different
+ * contracts. For host operations, use the actual direct installation (or
+ * explicitly selected Local source) regardless of transient release metadata.
+ * This also applies to the installed Marketplace host: its operation must not
+ * need a release-ready working tree. A version match alone proves neither
+ * compatibility nor integrity; the called Core operation still has to qualify.
+ * Do not install dependencies, mutate the lockfile or infer a sibling source
+ * from version equality. Packaging callers retain the strict default path.
+ */
+export async function qualifyInstalledCore(extensionPath: string, options: CorePackageBindingOptions = {}): Promise<CorePackageBinding> {
+  if (options.purpose !== 'host-operation') return qualifyExactCore(extensionPath);
+
+  const mode = await dependencyMode(extensionPath);
+  const manifest = JSON.parse(await readFile(path.join(mode.checkoutRoot, 'package.json'), 'utf8'));
+  const declaredRange = String(manifest.dependencies?.['@tiinex/core'] || '').trim();
+  if (!declaredRange) throw new Error('tiinex.core-package.dependency-missing');
+  if (mode.state?.mode === 'local') return qualifyExplicitLocalCore(mode.checkoutRoot, mode.state, declaredRange, '');
+  const installed = await readInstalledCore(mode.checkoutRoot);
+
+  // Read release metadata only to describe the actual binding. Never fabricate
+  // an exact lock or use a stale selection receipt to reject an installed
+  // executable. An absent, invalid or transitioning lock remains a release
+  // blocker on the separate package-qualification path.
+  let lockedVersion = '';
+  let exactLock = false;
+  try {
+    const lock = JSON.parse(await readFile(path.join(mode.checkoutRoot, 'package-lock.json'), 'utf8'));
+    const record = lock?.packages?.['node_modules/@tiinex/core'];
+    lockedVersion = String(record?.version || '').trim();
+    exactLock = record?.link !== true && lockedVersion === installed.version &&
+      String(lock?.packages?.['']?.dependencies?.['@tiinex/core'] || '').trim() === declaredRange;
+  } catch { /* release metadata unavailable, runtime package already identified */ }
+  return { ...installed, declaredRange, lockedVersion,
+    bindingMode: mode.state?.mode === 'latest-development' ? 'installed-development' : exactLock ? 'installed-package' : 'installed-runtime-drift' };
 }

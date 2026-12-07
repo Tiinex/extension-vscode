@@ -25,7 +25,7 @@ interface CoreLineage {
 /** Core is loaded from the same exactly-qualified binding as host package tools.
  * Never copy its planning/rebinding/transaction semantics into VS Code. */
 async function boundCore(extensionPath: string): Promise<CoreLineage> {
-  const binding = await qualifyInstalledCore(extensionPath);
+  const binding = await qualifyInstalledCore(extensionPath, { purpose: 'host-operation' });
   const entry = path.join(binding.root, 'src/public/node.js');
   // The extension compiles to CommonJS. TypeScript rewrites dynamic import()
   // to require(), which does not accept file:// URLs; load the qualified

@@ -3325,19 +3325,26 @@ await test('installed @tiinex/core public portable entry matches the lockfile-re
   } finally { await runtime.dispose(); }
 });
 
-await test('runtime binding rejects a missing lockfile, stale declaration and different installed version', async () => {
+await test('package qualification rejects release drift while ordinary runtime selection uses the direct installed Core', async () => {
+  const { qualifyInstalledCore } = await import('../dist/host/corePackageBinding.js');
   const fs = await import('node:fs/promises');
   const root = path.resolve(HERE, '..');
   const scratch = await fs.mkdtemp(path.join((await import('node:os')).tmpdir(), 'tiinex-extension-binding-'));
   try {
     await fs.cp(path.join(root, 'node_modules', '@tiinex', 'core'), path.join(scratch, 'node_modules', '@tiinex', 'core'), { recursive: true });
     await fs.copyFile(path.join(root, 'package.json'), path.join(scratch, 'package.json'));
-    await assert.rejects(prepareBundledRuntime(scratch, process.execPath), /lockfile-missing/);
+    await assert.rejects(qualifyInstalledCore(scratch), /lockfile-missing/);
+    const selectedLockfile = await prepareBundledRuntime(scratch, process.execPath);
+    try { assert.equal(selectedLockfile.root, path.join(scratch, 'node_modules', '@tiinex', 'core')); }
+    finally { await selectedLockfile.dispose(); }
     const lock = JSON.parse(await fs.readFile(path.join(root, 'package-lock.json'), 'utf8'));
     const validLock = JSON.stringify(lock);
     lock.packages[''].dependencies['@tiinex/core'] = 'mismatching-declaration';
     await fs.writeFile(path.join(scratch, 'package-lock.json'), JSON.stringify(lock));
-    await assert.rejects(prepareBundledRuntime(scratch, process.execPath), /lockfile-declaration-mismatch/);
+    await assert.rejects(qualifyInstalledCore(scratch), /lockfile-declaration-mismatch/);
+    const selectedLockfileDeclaration = await prepareBundledRuntime(scratch, process.execPath);
+    try { assert.equal(selectedLockfileDeclaration.root, path.join(scratch, 'node_modules', '@tiinex', 'core')); }
+    finally { await selectedLockfileDeclaration.dispose(); }
     await fs.writeFile(path.join(scratch, 'package-lock.json'), validLock);
     const corePath = path.join(scratch, 'node_modules', '@tiinex', 'core', 'package.json');
     const stagedCore = JSON.parse(await fs.readFile(corePath, 'utf8'));
@@ -3348,11 +3355,15 @@ await test('runtime binding rejects a missing lockfile, stale declaration and di
     const core = JSON.parse(await fs.readFile(corePath, 'utf8'));
     core.version = '999.0.0';
     await fs.writeFile(corePath, JSON.stringify(core));
-    await assert.rejects(prepareBundledRuntime(scratch, process.execPath), /version-mismatch/);
+    await assert.rejects(qualifyInstalledCore(scratch), /version-mismatch/);
+    const selectedVersion = await prepareBundledRuntime(scratch, process.execPath);
+    try { assert.equal(selectedVersion.root, path.join(scratch, 'node_modules', '@tiinex', 'core')); }
+    finally { await selectedVersion.dispose(); }
   } finally { await fs.rm(scratch, { recursive: true, force: true }); }
 });
 
-await test('Local Core mode survives a linked-extension restart and does not weaken Latest mode', async () => {
+await test('explicit Local survives a linked-extension restart; installed host selection never infers a sibling from version equality', async () => {
+  const { qualifyInstalledCore } = await import('../dist/host/corePackageBinding.js');
   const fs = await import('node:fs/promises');
   const os = await import('node:os');
   const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'tiinex-local-runtime-restart-'));
@@ -3389,12 +3400,16 @@ await test('Local Core mode survives a linked-extension restart and does not wea
     // the published line while installing local Core bytes into node_modules.
     // After a host restart the linked extension path must recover the real
     // checkout and select the sibling Core source instead of rejecting 0.1.1:0.35.0.
+    const modeDir = path.join(extensionCheckout, '.vscode', 'link');
+    await fs.mkdir(modeDir, { recursive: true });
+    await fs.writeFile(path.join(modeDir, 'dependency-mode.json'), JSON.stringify({ mode: 'all-local', coreRoot: '../core' }));
     const localRuntime = await prepareBundledRuntime(extensionLink, process.execPath);
     try {
       assert.equal(path.resolve(localRuntime.root), path.resolve(coreCheckout));
       assert.equal(path.resolve(localRuntime.entrypoint), path.resolve(coreCheckout, 'tools', 'tiinex-portable.mjs'));
     } finally { await localRuntime.dispose(); }
 
+    await fs.rm(path.join(modeDir, 'dependency-mode.json'));
     // Switch all to Latest restores the lock-matching installed package. The
     // mere presence of a sibling checkout must not force Local mode.
     await fs.writeFile(path.join(installedCore, 'package.json'), JSON.stringify(corePackage('0.35.0')));
@@ -3403,25 +3418,28 @@ await test('Local Core mode survives a linked-extension restart and does not wea
       assert.equal(path.resolve(latestRuntime.root), path.resolve(installedCore));
     } finally { await latestRuntime.dispose(); }
 
-    // A mismatching installed package that does not match the sibling source
-    // remains fail-closed rather than being interpreted as Local mode.
+    // Runtime selection stays on the installed package through version drift;
+    // package qualification still rejects the mismatch.
     await fs.writeFile(path.join(installedCore, 'package.json'), JSON.stringify(corePackage('9.9.9')));
-    await assert.rejects(prepareBundledRuntime(extensionLink, process.execPath), /version-mismatch:9\.9\.9:0\.35\.0/);
-    // Latest development may intentionally differ from the durable lock, but
-    // must use the recorded installed bytes even with a Core checkout open.
-    const modeDir = path.join(extensionCheckout, '.vscode', 'link');
-    await fs.mkdir(modeDir, { recursive: true });
+    await assert.rejects(qualifyInstalledCore(extensionLink), /version-mismatch:9\.9\.9:0\.35\.0/);
+    const drift = await prepareBundledRuntime(extensionLink, process.execPath);
+    try { assert.equal(path.resolve(drift.root), path.resolve(installedCore)); }
+    finally { await drift.dispose(); }
+    // Latest development uses the actual installation even with an open Core checkout.
     await fs.writeFile(path.join(modeDir, 'dependency-mode.json'), JSON.stringify({ mode: 'all-latest', installedCoreVersion: '9.9.9' }));
     const actualLatest = await prepareHostCoreRuntime(extensionLink, [coreCheckout], process.execPath);
     try { assert.equal(path.resolve(actualLatest.root), path.resolve(installedCore)); }
     finally { await actualLatest.dispose(); }
     await fs.writeFile(path.join(modeDir, 'dependency-mode.json'), JSON.stringify({ mode: 'published' }));
-    await assert.rejects(prepareHostCoreRuntime(extensionLink, [coreCheckout], process.execPath), /version-mismatch/);
+    await assert.rejects(qualifyInstalledCore(extensionLink), /version-mismatch/);
+    const publishedHost = await prepareHostCoreRuntime(extensionLink, [coreCheckout], process.execPath);
+    try { assert.equal(path.resolve(publishedHost.root), path.resolve(installedCore)); }
+    finally { await publishedHost.dispose(); }
 
   } finally { await fs.rm(scratch, { recursive: true, force: true }); }
 });
 
-await test('explicit persisted Local mode survives restart and Published mode remains strict', async () => {
+await test('explicit persisted Local mode survives restart and Published mode cannot substitute a missing installed package', async () => {
   const fs = await import('node:fs/promises');
   const os = await import('node:os');
   const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'tiinex-persisted-core-mode-'));
@@ -3449,7 +3467,7 @@ await test('explicit persisted Local mode survives restart and Published mode re
   } finally { await fs.rm(scratch, { recursive: true, force: true }); }
 });
 
-await test('Incoming, Outgoing and Replace share the same runtime binding instead of bypassing version checks', async () => {
+await test('Incoming, Outgoing and Replace share the same runtime binding rather than private version exceptions', async () => {
   const fs = await import('node:fs/promises');
   const root = path.resolve(HERE, '..');
   const operator = await fs.readFile(path.join(root, 'src', 'operatorTrees.ts'), 'utf8');
