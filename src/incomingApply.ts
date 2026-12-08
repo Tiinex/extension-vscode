@@ -1,13 +1,13 @@
 import os from 'node:os';
 import path from 'node:path';
-import { access, copyFile, lstat, mkdir, mkdtemp, readFile, readdir, readlink, rm, writeFile } from 'node:fs/promises';
+import { access, copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, readlink, rm, writeFile } from 'node:fs/promises';
 import * as vscode from 'vscode';
 import { preferredNodeExecutable } from './host/nodeExecutable';
 import { IndexedCarrierPackage, IndexedCarrierWorkspace } from './carrierIndex';
-import { incomingSourceStatus, incomingSourceUnavailableMessage } from './core/incomingSource';
+import { incomingSourceStatus, incomingSourceUnavailableMessage, readQualifiedIncomingBytes } from './core/incomingSource';
 import { loadIncomingLocalWorkspaceChoices, PackageWorkspaceChoice } from './packageBuilder';
 import { compareIncomingWorkspaceToLocal, prepareBundledRuntime, prepareHostCoreRuntime, projectWorkspacePackageSources, SourceFrontierComparisonResult, WorkspacePackageSourcesResult } from './tiinex/bootstrap';
-import { extractZipBuffer, inspectZipBuffer, readExactZipEntryFromFile } from './host/zip';
+import { extractZipBuffer, inspectZipBuffer, readExactZipEntryFromBuffer } from './host/zip';
 import { safeRelativePath, safeTarget } from './core/paths';
 import {
   changedPathsBetween,
@@ -30,7 +30,8 @@ import {
   unstageLandingPaths
 } from './host/git';
 import { runChecked, runProcess } from './host/process';
-import { classifyIncomingMergeConflict, planIncomingFileUnion, renderIncomingTextConflict, incomingNeedsMergeAnalysis } from './core/incomingMerge';
+import { classifyIncomingMergeConflict, planIncomingFileUnion, renderIncomingTextConflict, incomingNeedsMergeAnalysis, incomingCanRequestPreserve, incomingPathOverlapIndex } from './core/incomingMerge';
+import { orderedBoundedMap } from './core/orderedBoundedMap';
 import { pruneEmptyReplaceDirectories } from './core/replaceCleanup';
 import { landingStagePolicy, LandingStagePolicy } from './vscode/landingStagePolicy';
 
@@ -118,8 +119,7 @@ interface FileMergeExecution {
 
 function nodeExecutable(): string { return preferredNodeExecutable(vscode.workspace.getConfiguration('tiinex').get('nodePath', '').toString().trim()); }
 function normalized(value: string): string { return String(value || '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+|\/+$/g, ''); }
-function pathOverlap(a: string, b: string): boolean { const left = normalized(a); const right = normalized(b); return left === right || left.startsWith(`${right}/`) || right.startsWith(`${left}/`); }
-function overlapAny(left: string[], right: string[]): boolean { return left.some((a) => right.some((b) => pathOverlap(a, b))); }
+function overlapAny(left: string[], right: string[]): boolean { const overlaps = incomingPathOverlapIndex(right); return left.some(overlaps); }
 function shortError(error: unknown): string { const value = error instanceof Error ? error.message : String(error); return value.split(/\r?\n/)[0] || value; }
 
 function sourceComparisonSummary(result: SourceFrontierComparisonResult, workspaceId: string): WorkspaceComparisonSummary {
@@ -192,9 +192,9 @@ async function qualifyWorkspaceRoot(runtime: Awaited<ReturnType<typeof prepareBu
   return matches[0];
 }
 
-async function materializeSnapshot(runtime: Awaited<ReturnType<typeof prepareBundledRuntime>>, packagePath: string, workspace: IndexedCarrierWorkspace, scratch: string, ordinal: number): Promise<SnapshotMaterial> {
+async function materializeSnapshot(runtime: Awaited<ReturnType<typeof prepareBundledRuntime>>, carrierBytes: Buffer, workspace: IndexedCarrierWorkspace, scratch: string, ordinal: number): Promise<SnapshotMaterial> {
   if (!workspace.archivePath) throw new Error(`tiinex.incoming-apply.archive-missing:${workspace.workspaceId}`);
-  const archive = await readExactZipEntryFromFile(packagePath, workspace.archivePath);
+  const archive = await readExactZipEntryFromBuffer(carrierBytes, workspace.archivePath);
   const entries = await inspectZipBuffer(archive);
   const files = entries.filter((entry) => !entry.directory).map((entry) => safeRelativePath(entry.path));
   if (files.some((item) => item === '.git' || item.startsWith('.git/'))) throw new Error(`tiinex.incoming-apply.incoming-git-path:${workspace.workspaceId}`);
@@ -204,24 +204,28 @@ async function materializeSnapshot(runtime: Awaited<ReturnType<typeof prepareBun
   return { workspace, root, files, candidate };
 }
 
-async function walkTree(root: string, current = root, prefix = ''): Promise<TreeInventory> {
-  const files: string[] = [];
-  const directories: string[] = [];
-  const symlinks: string[] = [];
-  const entries = await readdir(current, { withFileTypes: true });
-  for (const entry of entries) {
-    const relative = normalized(prefix ? `${prefix}/${entry.name}` : entry.name);
-    if (!prefix && entry.name === '.git') continue;
-    const absolute = path.join(current, entry.name);
-    const info = await lstat(absolute);
-    if (info.isSymbolicLink()) { symlinks.push(relative); continue; }
-    if (info.isDirectory()) {
-      directories.push(relative);
-      const nested = await walkTree(root, absolute, relative);
-      files.push(...nested.files); directories.push(...nested.directories); symlinks.push(...nested.symlinks);
-    } else if (info.isFile()) files.push(relative);
+async function walkTree(root: string): Promise<TreeInventory> {
+  const inventory: TreeInventory = { files: [], directories: [], symlinks: [] };
+  async function visit(current: string, prefix: string): Promise<void> {
+    const entries = await readdir(current, { withFileTypes: true });
+    const children = await orderedBoundedMap(entries.filter(entry => !(!prefix && entry.name === '.git')), 16, async entry => {
+      const absolute = path.join(current, entry.name);
+      return {entry, absolute, info: await lstat(absolute)};
+    });
+    for (const {entry, absolute, info} of children) {
+      const relative = normalized(prefix ? `${prefix}/${entry.name}` : entry.name);
+      // Do not descend using a directory observation captured before an
+      // earlier recursive visit. Refresh its type immediately before descent.
+      const currentInfo = info.isDirectory() ? await lstat(absolute) : info;
+      if (currentInfo.isSymbolicLink()) { inventory.symlinks.push(relative); continue; }
+      if (currentInfo.isDirectory()) {
+        inventory.directories.push(relative);
+        await visit(absolute, relative);
+      } else if (currentInfo.isFile()) inventory.files.push(relative);
+    }
   }
-  return { files: files.sort(), directories: directories.sort(), symlinks: symlinks.sort() };
+  await visit(root, '');
+  return { files: inventory.files.sort(), directories: inventory.directories.sort(), symlinks: inventory.symlinks.sort() };
 }
 
 async function ignoredPathsWithoutRepository(root: string, candidates: string[], scratch: string): Promise<string[]> {
@@ -240,21 +244,29 @@ async function ignoredPaths(root: string, candidates: string[], hasGit: boolean,
 
 async function fileSha(file: string): Promise<string> {
   const { createHash } = await import('node:crypto');
-  return createHash('sha256').update(await readFile(file)).digest('hex');
+  const handle = await open(file, 'r');
+  try {
+    const hash = createHash('sha256');
+    const size = (await handle.stat()).size;
+    // Bound memory even when several large overlapping files are read.
+    if (size <= 1024 * 1024) return hash.update(await handle.readFile()).digest('hex');
+    for await (const chunk of handle.createReadStream({autoClose: false})) hash.update(chunk);
+    return hash.digest('hex');
+  } finally { await handle.close(); }
 }
 
-async function analyzeFileMerge(localRoot: string, snapshot: SnapshotMaterial, hasGit: boolean, scratch: string, preOperationIgnoredPaths: string[] = []): Promise<FileMergeAnalysis> {
-  const local = await walkTree(localRoot);
+async function analyzeFileMerge(localRoot: string, snapshot: SnapshotMaterial, hasGit: boolean, scratch: string, preOperationIgnoredPaths: string[] = [], localInventory?: TreeInventory): Promise<FileMergeAnalysis> {
+  const local = localInventory ?? await walkTree(localRoot);
   const allPaths = [...new Set([...local.files, ...local.directories, ...local.symlinks, ...snapshot.files])];
   const ignored = new Set([...preOperationIgnoredPaths, ...await ignoredPaths(localRoot, allPaths, hasGit, scratch)]);
   const protectedPaths = [...new Set([...local.symlinks, ...allPaths.filter((item) => ignored.has(item))])].sort();
   const localFileSet = new Set(local.files.filter((item) => !ignored.has(item)));
-  const exactOverlapPaths: string[] = [];
-  for (const relative of snapshot.files) {
-    if (ignored.has(relative) || !localFileSet.has(relative)) continue;
+  const overlaps = snapshot.files.filter(relative => !ignored.has(relative) && localFileSet.has(relative));
+  const equal = await orderedBoundedMap(overlaps, 4, async relative => {
     const [left, right] = await Promise.all([fileSha(safeTarget(localRoot, relative)), fileSha(safeTarget(snapshot.root, relative))]);
-    if (left === right) exactOverlapPaths.push(relative);
-  }
+    return left === right;
+  });
+  const exactOverlapPaths = overlaps.filter((_, index) => equal[index]);
   const union = planIncomingFileUnion({
     localFiles: local.files,
     localDirectories: local.directories,
@@ -296,9 +308,11 @@ async function exactIncomingCommit(root: string, snapshot: SnapshotMaterial, inc
   const refs = [...new Set([incomingRef, `refs/heads/${incomingRef}`, `refs/remotes/origin/${incomingRef}`, `origin/${incomingRef}`])];
   let snapshotHashes: Map<string, string> | undefined;
   const snapshotPaths = new Set(snapshot.files);
+  const checkedCommits = new Set<string>();
   for (const ref of refs) {
     const commit = await resolveCommit(root, ref);
-    if (!commit) continue;
+    if (!commit || checkedCommits.has(commit)) continue;
+    checkedCommits.add(commit);
     const tree = await listGitCommitTree(root, commit);
     if (!tree || tree.size !== snapshotPaths.size || [...snapshotPaths].some(file => !tree.has(file))) continue;
     // Only hash the snapshot if a resolved commit could actually match.
@@ -319,7 +333,7 @@ async function chooseStrategy(label: string, comparison: WorkspaceComparisonSumm
   return selected?.strategy ?? null;
 }
 
-async function chooseDirtyResolution(plan: WorkspaceApplyPlan): Promise<{ resolution: DirtyResolution; switchToMerge: boolean } | null> {
+async function chooseDirtyResolution(plan: WorkspaceApplyPlan, qualifyPreserve: () => Promise<boolean>): Promise<{ resolution: DirtyResolution; switchToMerge: boolean } | null> {
   if (!plan.hasGit) return { resolution: 'none', switchToMerge: false };
   const fact = await repositoryFact(plan.local.root);
   if (fact.clean) return { resolution: 'none', switchToMerge: false };
@@ -327,18 +341,27 @@ async function chooseDirtyResolution(plan: WorkspaceApplyPlan): Promise<{ resolu
   // Stage=yes uses the shared landing `git add -A` seam. Preserving dirty work
   // would make that seam absorb unrelated human changes, so Preserve is only
   // eligible when this Incoming operation is explicitly configured to remain unstaged.
-  const canPreserve = plan.stagePolicy === 'no' && !branchDiffers && plan.safePreserveMerge && !overlapAny(await dirtyWorkingTreePaths(plan.local.root), plan.changedPaths);
+  const canRequest = incomingCanRequestPreserve(plan.stagePolicy, fact.clean, branchDiffers);
+  const canPreserve = plan.stagePolicy === 'no' && canRequest && plan.strategy === 'merge' && plan.safePreserveMerge && !overlapAny(await dirtyWorkingTreePaths(plan.local.root), plan.changedPaths);
   const options: Array<vscode.QuickPickItem & { resolution: DirtyResolution; switchToMerge?: boolean }> = [];
   if (canPreserve) options.push({
-    label: plan.strategy === 'replace' ? '$(git-merge) Preserve + Merge instead' : '$(git-merge) Preserve + Merge',
-    description: 'Dirty paths do not overlap the proven Git merge path set.', resolution: 'preserve', switchToMerge: plan.strategy === 'replace'
+    label: '$(git-merge) Preserve + Merge', description: 'Dirty paths do not overlap the proven merge path set.', resolution: 'preserve'
+  });
+  else if (canRequest && plan.strategy === 'replace') options.push({
+    label: '$(git-merge) Check Preserve + Merge instead', description: 'Check whether Merge can safely preserve local changes before switching strategy.', resolution: 'preserve', switchToMerge: true
   });
   options.push(
     { label: '$(archive) Stash local changes', description: 'Preserve tracked + untracked work in Git stash before execution.', resolution: 'stash' },
     { label: '$(git-commit) Commit local changes', description: 'Commit first; execution waits for the final confirmation.', resolution: 'commit' },
     { label: '$(discard) Discard local changes', description: 'Reset tracked files to HEAD and remove untracked non-ignored files before execution.', resolution: 'discard' }
   );
-  const selected = await vscode.window.showQuickPick(options, { title: `${plan.label} · local changes`, placeHolder: 'Choose a safe precondition, or Esc to cancel everything', ignoreFocusOut: true });
+  const picker = { title: `${plan.label} · local changes`, placeHolder: 'Choose a safe precondition, or Esc to cancel everything', ignoreFocusOut: true };
+  let selected = await vscode.window.showQuickPick(options, picker);
+  if (selected?.switchToMerge && !await qualifyPreserve()) {
+    // Failure is not permission to fall back to another mutation. Ask again.
+    await vscode.window.showWarningMessage(`${plan.label}: Preserve + Merge could not be proven safe for the current local changes. Choose another option or cancel.`);
+    selected = await vscode.window.showQuickPick(options.filter(option => option.resolution !== 'preserve'), picker);
+  }
   return selected ? { resolution: selected.resolution, switchToMerge: Boolean(selected.switchToMerge) } : null;
 }
 
@@ -351,7 +374,7 @@ async function confirmBranchSwitch(plan: WorkspaceApplyPlan): Promise<boolean | 
   const targetCommit = await resolveCommit(plan.local.root, `refs/heads/${plan.incomingRef}`);
   const targetTree = targetCommit ? await listGitCommitTree(plan.local.root, targetCommit) : null;
   const ignoredLocal = await listIgnoredFiles(plan.local.root);
-  const ignoredCollisions = targetTree ? ignoredLocal.filter((ignored) => [...targetTree.keys()].some((tracked) => pathOverlap(ignored, tracked))) : [];
+  const ignoredCollisions = targetTree ? ignoredLocal.filter(incomingPathOverlapIndex([...targetTree.keys()])) : [];
   if (ignoredCollisions.length) {
     await vscode.window.showWarningMessage(
       `${plan.label}: branch switch is blocked because ${ignoredCollisions.length} ignored local path${ignoredCollisions.length === 1 ? '' : 's'} would collide with tracked content on ${plan.incomingRef}. Tiinex will not overwrite ignored material.`,
@@ -367,6 +390,27 @@ async function confirmBranchSwitch(plan: WorkspaceApplyPlan): Promise<boolean | 
     'Cancel'
   );
   return choice === 'Switch Branch' ? true : null;
+}
+
+async function prepareMergeAnalysis(plan: WorkspaceApplyPlan, scratch: string, inventory?: TreeInventory): Promise<void> {
+  const {local, snapshot, incomingRef, hasGit, preOperationIgnoredPaths} = plan;
+  plan.incomingCommit = await exactIncomingCommit(local.root, snapshot, incomingRef);
+  plan.mergeMode = plan.incomingCommit ? 'git-native' : 'file-safe';
+  plan.changedPaths = [];
+  if (plan.incomingCommit) {
+    const base = await mergeBase(local.root, 'HEAD', plan.incomingCommit);
+    if (!base) { plan.incomingCommit = ''; plan.mergeMode = 'file-safe'; }
+    else {
+      plan.changedPaths = await changedPathsBetween(local.root, base, plan.incomingCommit);
+      if (overlapAny(plan.changedPaths, preOperationIgnoredPaths)) { plan.incomingCommit = ''; plan.mergeMode = 'file-safe'; plan.changedPaths = []; }
+    }
+  }
+  plan.safePreserveMerge = plan.mergeMode === 'git-native';
+  if (plan.mergeMode === 'file-safe') {
+    const analysis = await analyzeFileMerge(local.root, snapshot, hasGit, scratch, preOperationIgnoredPaths, inventory);
+    plan.safePreserveMerge = analysis.conflicts.length === 0 && analysis.blockedConflicts.length === 0;
+    plan.changedPaths = [...new Set([...analysis.writes, ...analysis.conflicts, ...analysis.blockedConflicts])].sort();
+  }
 }
 
 async function preparePlan(
@@ -398,34 +442,6 @@ async function preparePlan(
   const preOperationIgnoredPaths = await ignoredPaths(local.root, ignoreCandidates, hasGit, scratch);
   console.info(`Tiinex Incoming ${snapshot.workspace.workspaceId} local inventory and ignored-path check: ${Date.now()-phaseStarted} ms`);
   phaseStarted = Date.now();
-  const branchDiffers = Boolean(incomingRef && localBranch !== incomingRef);
-  const needsMergeAnalysis = incomingNeedsMergeAnalysis(strategy, stagePolicy, fact.clean, branchDiffers);
-  let incomingCommit = '';
-  let changedPaths: string[] = [];
-  let mergeMode: MergeMode = 'file-safe';
-  let safePreserveMerge = false;
-  if (needsMergeAnalysis) {
-    reportPhase(`Analyzing merge eligibility for ${snapshot.workspace.label || snapshot.workspace.workspaceId}...`);
-    incomingCommit = await exactIncomingCommit(local.root, snapshot, incomingRef);
-    mergeMode = incomingCommit ? 'git-native' : 'file-safe';
-    if (incomingCommit) {
-      const base = await mergeBase(local.root, 'HEAD', incomingCommit);
-      if (!base) { incomingCommit = ''; mergeMode = 'file-safe'; }
-      else {
-        changedPaths = await changedPathsBetween(local.root, base, incomingCommit);
-        if (overlapAny(changedPaths, preOperationIgnoredPaths)) { incomingCommit = ''; mergeMode = 'file-safe'; changedPaths = []; }
-      }
-    }
-    safePreserveMerge = mergeMode === 'git-native';
-    if (mergeMode === 'file-safe') {
-      const analysis = await analyzeFileMerge(local.root, snapshot, hasGit, scratch, preOperationIgnoredPaths);
-      safePreserveMerge = analysis.conflicts.length === 0 && analysis.blockedConflicts.length === 0;
-      changedPaths = [...new Set([...analysis.writes, ...analysis.conflicts, ...analysis.blockedConflicts])].sort();
-    }
-  }
-  // Skipping an irrelevant merge proof never sets safePreserveMerge true.
-  // applyReplace still re-inventories and protects ignored paths/symlinks.
-  console.info(`Tiinex Incoming ${snapshot.workspace.workspaceId} merge analysis ${needsMergeAnalysis ? 'completed' : 'not applicable'}: ${Date.now()-phaseStarted} ms`);
   const plan: WorkspaceApplyPlan = {
     workspaceId: snapshot.workspace.workspaceId,
     label: snapshot.workspace.label || snapshot.workspace.workspaceId,
@@ -439,25 +455,58 @@ async function preparePlan(
     switchBranch: false,
     dirtyResolution: 'none',
     commitMessage: '',
-    mergeMode,
-    incomingCommit,
-    changedPaths,
-    safePreserveMerge,
+    mergeMode: 'file-safe',
+    incomingCommit: '',
+    changedPaths: [],
+    safePreserveMerge: false,
     preOperationIgnoredPaths,
     mutationPrecondition: '',
     stagePolicy
   };
+  // Actual Merge still needs a proof. A Replace does not pay for an
+  // alternative before the operator has explicitly selected its check.
+  const analyze = async (inventory?: TreeInventory) => {
+    const started = Date.now();
+    reportPhase(`Analyzing merge eligibility for ${plan.label}...`);
+    await prepareMergeAnalysis(plan, scratch, inventory);
+    console.info(`Tiinex Incoming ${plan.workspaceId} merge analysis: ${Date.now()-started} ms`);
+  };
+  if (incomingNeedsMergeAnalysis(strategy)) await analyze(localInventory);
+  let preservePrecondition: string | undefined;
   reportPhase(`Checking local changes in ${plan.label}...`);
-  const dirty = await chooseDirtyResolution(plan);
+  const dirty = await chooseDirtyResolution(plan, async () => {
+    // Expensive proof only after the alternative has been requested. Use a
+    // fresh tree rather than the inventory captured before the picker.
+    const before = await mutationPrecondition(plan.local.root);
+    const freshInventory = await walkTree(plan.local.root);
+    const freshPaths = [...new Set([...freshInventory.files, ...freshInventory.symlinks, ...plan.snapshot.files])];
+    plan.preOperationIgnoredPaths = [...new Set([...plan.preOperationIgnoredPaths, ...await ignoredPaths(plan.local.root, freshPaths, plan.hasGit, scratch)])].sort();
+    await analyze(freshInventory);
+    const current = await repositoryFact(plan.local.root);
+    const allowed = incomingCanRequestPreserve(plan.stagePolicy, current.clean, Boolean(plan.incomingRef && current.branch !== plan.incomingRef))
+      && plan.safePreserveMerge && !overlapAny(await dirtyWorkingTreePaths(plan.local.root), plan.changedPaths);
+    if (before !== await mutationPrecondition(plan.local.root)) throw new Error(`tiinex.incoming-apply.local-state-changed-after-review:${plan.workspaceId}`);
+    if (!allowed) return false;
+    preservePrecondition = before;
+    return true;
+  });
   if (!dirty) throw new Error('tiinex.incoming-apply.cancelled');
   plan.dirtyResolution = dirty.resolution;
   if (dirty.switchToMerge) plan.strategy = 'merge';
+  else if (plan.strategy === 'replace') {
+    // Do not keep a speculative/failed alternative as part of Replace.
+    plan.mergeMode = 'file-safe';
+    plan.incomingCommit = '';
+    plan.changedPaths = [];
+    plan.safePreserveMerge = false;
+  }
   const switchBranch = await confirmBranchSwitch(plan);
   if (switchBranch === null) throw new Error('tiinex.incoming-apply.cancelled');
   plan.switchBranch = switchBranch;
   phaseStarted = Date.now();
   reportPhase(`Recording mutation preconditions for ${plan.label}...`);
   plan.mutationPrecondition = await mutationPrecondition(plan.local.root);
+  if (preservePrecondition && plan.mutationPrecondition !== preservePrecondition) throw new Error(`tiinex.incoming-apply.local-state-changed-after-review:${plan.workspaceId}`);
   console.info(`Tiinex Incoming ${plan.workspaceId} mutation precondition: ${Date.now()-phaseStarted} ms`);
   return plan;
 }
@@ -478,6 +527,9 @@ async function gitFileMode(file: string): Promise<'100644' | '100755'> {
 
 async function applyFileMerge(plan: WorkspaceApplyPlan, scratch: string): Promise<FileMergeExecution> {
   const analysis = await analyzeFileMerge(plan.local.root, plan.snapshot, plan.hasGit, scratch, plan.preOperationIgnoredPaths);
+  if (plan.dirtyResolution === 'preserve' && (analysis.conflicts.length || analysis.blockedConflicts.length || overlapAny(await dirtyWorkingTreePaths(plan.local.root), analysis.writes))) {
+    throw new Error(`tiinex.incoming-apply.preserve-unqualified:${plan.workspaceId}`);
+  }
   if (analysis.blockedConflicts.length) {
     throw new Error(`tiinex.incoming-apply.protected-or-structural-conflict:${plan.workspaceId}:${analysis.blockedConflicts.join(',')}`);
   }
@@ -553,10 +605,11 @@ async function applyReplace(plan: WorkspaceApplyPlan, scratch: string): Promise<
   const ignored = new Set([...plan.preOperationIgnoredPaths, ...await ignoredPaths(plan.local.root, all, plan.hasGit, scratch)]);
   const protectedPaths = [...new Set([...local.symlinks, ...all.filter((item) => ignored.has(item))])].sort();
   const incomingFiles = plan.snapshot.files.filter((item) => !ignored.has(item));
-  const collisions = incomingFiles.filter((item) => protectedPaths.some((protectedPath) => pathOverlap(item, protectedPath)));
+  const overlapsProtected = incomingPathOverlapIndex(protectedPaths);
+  const collisions = incomingFiles.filter(overlapsProtected);
   if (collisions.length) throw new Error(`tiinex.incoming-apply.ignored-or-symlink-collision:${plan.workspaceId}:${collisions.join(',')}`);
   const replaceable = local.files.filter((item) => !ignored.has(item));
-  const backupRoot = path.join(scratch, `b${Math.max(0, plan.snapshot.files.length)}`);
+  const backupRoot = await mkdtemp(path.join(scratch, 'b-'));
   for (const relative of replaceable) {
     const target = safeTarget(backupRoot, relative);
     await mkdir(path.dirname(target), { recursive: true });
@@ -572,7 +625,10 @@ async function applyReplace(plan: WorkspaceApplyPlan, scratch: string): Promise<
       await copyFile(safeTarget(plan.snapshot.root, relative), target);
       mutated = true;
     }
-    const prunedDirectories = await pruneEmptyReplaceDirectories(plan.local.root, local.directories, protectedPaths);
+    // Incoming file paths already establish nonempty ancestors (or replaced
+    // former directories). Avoid redundant rmdir calls and never attempt to
+    // prune a former directory now occupied by an incoming regular file.
+    const prunedDirectories = await pruneEmptyReplaceDirectories(plan.local.root, local.directories, [...protectedPaths, ...incomingFiles]);
     if (prunedDirectories.length) mutated = true;
     return mutated;
   } catch (error) {
@@ -586,8 +642,11 @@ async function executePlan(plan: WorkspaceApplyPlan, scratch: string): Promise<F
   // Stage=yes uses a package-wide staging closure, so a preserved dirty tree
   // would absorb unrelated human work. Fail before any mutation if a stale or
   // constructed plan bypasses the normal dirty-resolution UX.
-  if (plan.stagePolicy === 'yes' && plan.dirtyResolution === 'preserve') {
-    throw new Error(`tiinex.incoming-apply.stage-preserve-unsafe:${plan.workspaceId}`);
+  if (plan.dirtyResolution === 'preserve') {
+    if (plan.stagePolicy === 'yes') throw new Error(`tiinex.incoming-apply.stage-preserve-unsafe:${plan.workspaceId}`);
+    if (plan.strategy !== 'merge' || !plan.safePreserveMerge || overlapAny(await dirtyWorkingTreePaths(plan.local.root), plan.changedPaths)) {
+      throw new Error(`tiinex.incoming-apply.preserve-unqualified:${plan.workspaceId}`);
+    }
   }
   if (plan.hasGit) {
     if (plan.dirtyResolution === 'stash') await stashWorkingTree(plan.local.root);
@@ -654,6 +713,7 @@ export async function applyIncomingWorkspaces(extensionPath: string, index: Inde
           const exactWorkspaceIds: string[] = [];
           const operationStagePolicy = landingStagePolicy();
           let ordinal = 0;
+          let carrierBytes: Buffer | undefined;
           for (const workspaceId of requested) {
             const workspace = index.workspaces.find((item) => item.workspaceId === workspaceId);
             if (!workspace) throw new Error(`tiinex.incoming-apply.workspace-missing:${workspaceId}`);
@@ -698,7 +758,10 @@ export async function applyIncomingWorkspaces(extensionPath: string, index: Inde
             if (strategy === 'skip') continue;
             progress.report({ message: `Preparing ${strategy === 'merge' ? 'merge' : 'replace'} plan for ${workspace.label || workspaceId}...` });
             const snapshotStarted = Date.now();
-            const snapshot = await materializeSnapshot(runtime, index.packagePath, workspace, scratch, ordinal++);
+            // Read exact indexed bytes once for all materialized snapshots in
+            // this operation; never use preview cache as mutation authority.
+            carrierBytes ??= await readQualifiedIncomingBytes(index);
+            const snapshot = await materializeSnapshot(runtime, carrierBytes, workspace, scratch, ordinal++);
             console.info(`Tiinex Incoming ${workspaceId} snapshot materialization and qualification: ${Date.now()-snapshotStarted} ms`);
             try {
               const planStarted = Date.now();
@@ -710,6 +773,7 @@ export async function applyIncomingWorkspaces(extensionPath: string, index: Inde
               throw error;
             }
           }
+          carrierBytes = undefined;
           if (!plans.length) {
             if (exactWorkspaceIds.length) await vscode.window.showInformationMessage(`Tiinex comparison: ${exactWorkspaceIds.join(', ')} already match Incoming exactly.`);
             return { affectedWorkspaceIds: [], conflictWorkspaceIds: [] };

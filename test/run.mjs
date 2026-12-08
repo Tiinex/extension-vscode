@@ -24,7 +24,7 @@ import { incomingSourceStatus, incomingSourceUnavailableMessage } from '../dist/
 import { artifactCreationReady, requireArtifactCreationReady } from '../dist/core/artifactAuthoringQualification.js';
 import { mergeTransportRouteSelection, selectedTransportRouteIds, transportPrepared, transportPreparedKey } from '../dist/core/transportQueue.js';
 import { gitAutomationBlockerText, gitOperatorResultMarkdown, isTiinexArtifactPath, normalizePostStagePolicy, projectGitOperatorCandidates } from '../dist/core/gitOperator.js';
-import { classifyIncomingMergeConflict, planIncomingFileUnion, renderIncomingTextConflict, incomingNeedsMergeAnalysis } from '../dist/core/incomingMerge.js';
+import { classifyIncomingMergeConflict, planIncomingFileUnion, renderIncomingTextConflict, incomingNeedsMergeAnalysis, incomingCanRequestPreserve, incomingPathOverlapIndex } from '../dist/core/incomingMerge.js';
 import { pruneEmptyReplaceDirectories, restorePrunedReplaceDirectories } from '../dist/core/replaceCleanup.js';
 import { applyEmptyDirectoryCleanup, nestedWorkspaceRootExclusions, planEmptyDirectoryCleanup } from '../dist/core/emptyDirectoryCleanup.js';
 import { planWorkspaceSession, validateWorkspaceTargetMapping } from '../dist/core/workspaceSession.js';
@@ -47,7 +47,7 @@ import { existingCarrierFilenames, inspectCarrierDestination } from '../dist/hos
 import { appendHostCarrierProgressionArgs } from '../dist/tiinex/hostManufactureContract.js';
 import { groupPartyReferenceCandidates, presentPartyReferenceCandidates } from '../dist/vscode/partyReferencePresentation.js';
 import { bootstrapOnlyCarrierKind, nextBootstrapReplacementFilename, nextEmptyHandoffFilename } from '../dist/core/bootstrapReplacement.js';
-import { compareIncomingWorkspaceToLocal, createArtifactDraft, inspectArtifactCreationContract, manufactureHandoffPackage, manufactureHandoffPackageDetailed, parseBootstrapDescriptor, prepareBundledRuntime, prepareHostCoreRuntime, projectArtifactMaterialization, projectArtifactSchemaGuide, runTiinexJson, projectEditorAssistanceText, projectHandoffCarrierMajorFrontier, projectHandoffCarrierOutputCollision, projectHandoffCarrierTransportName, projectHandoffEndpoints, projectOperatorContext, projectPackageTransport, projectStagedValidation, projectTransitionCatalog, projectTransitionNeighborhood, projectWorkspaceCarrierEntry, projectWorkspaceLanding, projectWorkspacePackageSources, projectIndependentWorkspacePackageSources, projectWorkspaceSessionRoles } from '../dist/tiinex/bootstrap.js';
+import { compareIncomingWorkspaceToLocal, compareIncomingWorkspaceToLocalBatch, completeWorkspaceDelta, createArtifactDraft, inspectArtifactCreationContract, manufactureHandoffPackage, manufactureHandoffPackageDetailed, parseBootstrapDescriptor, prepareBundledRuntime, prepareHostCoreRuntime, projectArtifactMaterialization, projectArtifactSchemaGuide, runTiinexJson, projectEditorAssistanceText, projectHandoffCarrierMajorFrontier, projectHandoffCarrierOutputCollision, projectHandoffCarrierTransportName, projectHandoffEndpoints, projectOperatorContext, projectPackageTransport, projectStagedValidation, projectTransitionCatalog, projectTransitionNeighborhood, projectWorkspaceCarrierEntry, projectWorkspaceLanding, projectWorkspacePackageSources, projectIndependentWorkspacePackageSources, projectWorkspaceSessionRoles } from '../dist/tiinex/bootstrap.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 // Windows directory junctions exercise physical alias resolution without
@@ -179,19 +179,47 @@ await test('Operator Party bounded projections run independently with stable ord
   await assert.rejects(orderedBoundedMap([], 0, async (value) => value), /invalid-parallelism/);
 });
 
-await test('Replace skips only an inapplicable merge proof; an eligible Preserve + Merge still needs it', async () => {
+await test('Replace defers optional Merge proof until requested; actual Merge and mutation remain qualified', async () => {
   for (const stage of ['yes','no']) for (const clean of [true,false]) for (const branchDiffers of [true,false]) {
-    assert.equal(incomingNeedsMergeAnalysis('merge',stage,clean,branchDiffers),true);
-    assert.equal(incomingNeedsMergeAnalysis('replace',stage,clean,branchDiffers),stage==='no' && !clean && !branchDiffers);
+    assert.equal(incomingNeedsMergeAnalysis('merge'),true);
+    assert.equal(incomingNeedsMergeAnalysis('replace'),false);
+    assert.equal(incomingCanRequestPreserve(stage,clean,branchDiffers),stage==='no' && !clean && !branchDiffers);
   }
   const fs = await import('node:fs/promises');
   const apply = await fs.readFile(path.resolve(HERE,'../src/incomingApply.ts'),'utf8');
   const plan = apply.slice(apply.indexOf('async function preparePlan('),apply.indexOf('async function copyIncomingFiles('));
-  assert.match(plan,/let safePreserveMerge = false;[\s\S]*?if \(needsMergeAnalysis\) \{[\s\S]*?analyzeFileMerge/);
+  assert.match(plan,/safePreserveMerge: false/);
+  assert.match(plan,/if \(incomingNeedsMergeAnalysis\(strategy\)\) await analyze\(localInventory\)/);
+  assert.match(plan,/chooseDirtyResolution\(plan, async \(\) => \{[\s\S]*?await analyze\(freshInventory\)/);
   assert.match(plan,/preOperationIgnoredPaths = await ignoredPaths/);
   assert.match(plan,/plan.mutationPrecondition = await mutationPrecondition/);
   const exact = apply.slice(apply.indexOf('async function exactIncomingCommit('),apply.indexOf('async function chooseStrategy('));
   assert.ok(exact.indexOf('!tree.has(file)') < exact.indexOf('await hashSnapshotForRepository'));
+  assert.match(exact,/checkedCommits.has\(commit\)/);
+  const {createRequire} = await import('node:module');
+  await createRequire(import.meta.url)('./incomingApplyPerformance.behavior.cjs').run();
+});
+
+await test('indexed path overlap and file union preserve the prior collision semantics', async () => {
+  const norm = s => String(s || '').replace(/\\/g,'/').replace(/^\.\//,'').replace(/^\/+|\/+$/g,'');
+  const overlap = (a,b) => !!a && !!b && (a===b || a.startsWith(`${b}/`) || b.startsWith(`${a}/`));
+  const sample = ['a','a/b','a/b/c','ab','ab/c','A','a//d','x/y','x','x/yz','./a/b','a\\b','z/','', 'q/å'];
+  for (let seed=0; seed<100; seed++) {
+    const pick = (offset) => sample.filter((_,i) => (Math.imul(i+offset+1,seed+7) % 17) < 7);
+    const input={localFiles:pick(0),localDirectories:pick(1),localSymlinks:pick(2),incomingFiles:pick(3),ignoredPaths:pick(4),exactOverlapPaths:pick(5)};
+    const f=input.localFiles.map(norm).filter(Boolean),d=input.localDirectories.map(norm).filter(Boolean),sy=input.localSymlinks.map(norm).filter(Boolean),i=input.incomingFiles.map(norm).filter(Boolean),ig=input.ignoredPaths.map(norm),ex=input.exactOverlapPaths.map(norm);
+    const expected={writes:[],conflicts:[],blockedConflicts:[]};
+    for (const p of new Set(i)) {
+      if (ig.includes(p)) continue;
+      if (sy.some(q=>overlap(q,p)) || d.includes(p) || f.some(q=>p.startsWith(`${q}/`))) expected.blockedConflicts.push(p);
+      else if (!f.includes(p)) expected.writes.push(p);
+      else if (!ex.includes(p)) expected.conflicts.push(p);
+    }
+    for (const bucket of Object.values(expected)) bucket.sort();
+    assert.deepEqual(planIncomingFileUnion(input),expected);
+    const indexed=incomingPathOverlapIndex(input.localSymlinks);
+    for (const p of sample) assert.equal(indexed(p),sy.some(q=>overlap(q,norm(p))));
+  }
 });
 
 await test('Independent workspace projection accepts only ordered per-root receipts; legacy combined results are not authority', async () => {
@@ -2757,12 +2785,16 @@ await test('Replace cleanup prunes only truly empty legacy directories deepest-f
   try {
     await fs.mkdir(path.join(root, 'legacy/a/b'), { recursive: true });
     await fs.mkdir(path.join(root, 'protected-empty'), { recursive: true });
+    await fs.mkdir(path.join(root, 'ancestor/child'), { recursive: true });
+    await fs.mkdir(path.join(root, 'protected-descendant/child'), { recursive: true });
     await fs.mkdir(path.join(root, 'nonempty'), { recursive: true });
     await fs.writeFile(path.join(root, 'nonempty/keep.txt'), 'keep');
-    const removed = await pruneEmptyReplaceDirectories(root, ['legacy', 'legacy/a', 'legacy/a/b', 'protected-empty', 'nonempty'], ['protected-empty']);
+    const removed = await pruneEmptyReplaceDirectories(root, ['legacy', 'legacy/a', 'legacy/a/b', 'protected-empty', 'nonempty', 'ancestor', 'ancestor/child', 'protected-descendant/child'], ['protected-empty','ancestor/child','protected-descendant']);
     assert.deepEqual(removed, ['legacy/a/b', 'legacy/a', 'legacy']);
     await assert.rejects(fs.access(path.join(root, 'legacy')));
     await fs.access(path.join(root, 'protected-empty'));
+    await fs.access(path.join(root, 'ancestor/child'));
+    await fs.access(path.join(root, 'protected-descendant/child'));
     await fs.access(path.join(root, 'nonempty/keep.txt'));
     await restorePrunedReplaceDirectories(root, removed);
     await fs.access(path.join(root, 'legacy/a/b'));
@@ -3025,7 +3057,8 @@ await test('Discovery and Incoming delta display is shared-compare-backed and ne
   const tree = await fs.readFile(path.resolve(HERE, '..', 'src', 'operatorTrees.ts'), 'utf8');
   assert.match(tree, /toggleDelta\('discovery'\)/);
   assert.match(tree, /toggleDelta\('incoming'\)/);
-  assert.match(tree, /compareIncomingWorkspaceToLocal/);
+  assert.match(tree, /compareIncomingWorkspaceToLocalBatch/);
+  assert.match(tree, /completeWorkspaceDelta/);
   assert.match(tree, /No Workspace delta against open local repositories/);
   assert.match(tree, /state: 'local-missing'/);
   assert.match(tree, /state: 'unavailable'/);
@@ -3816,6 +3849,57 @@ await test('source-frontier compare wrapper uses current shared Core and exact e
     '--right', '/carrier.zip',
     '--right-select', 'core'
   ]);
+});
+
+await test('host ZIP CRC acceleration and older-host fallback recover the same bytes and reject corruption', async () => {
+  const fs = await import('node:fs/promises');
+  const {createRequire}=await import('node:module');
+  const require=createRequire(import.meta.url);
+  const filename=path.resolve(HERE,'../dist/host/zip.js');
+  const localRequire=createRequire(filename);
+  const code=await fs.readFile(filename,'utf8');
+  const fallback={exports:{}};
+  new Function('require','module','exports',code)(id=>id==='node:zlib'?{...localRequire(id),crc32:undefined}:localRequire(id),fallback,fallback.exports);
+  const native=require(filename);
+  const {exportFileMapZipUint8Array}=await import('@tiinex/core/export/package.zip.js');
+  const bytes=Buffer.from(Uint8Array.from({length:1000000},(_,i)=>i%251));
+  const archive=Buffer.from(exportFileMapZipUint8Array([{path:'data.bin',data:bytes}]));
+  assert.deepEqual(await native.readExactZipEntryFromBuffer(archive,'data.bin'),bytes);
+  assert.deepEqual(await fallback.exports.readExactZipEntryFromBuffer(archive,'data.bin'),bytes);
+  const bad=Buffer.from(archive);bad[40]^=255;
+  await assert.rejects(native.readExactZipEntryFromBuffer(bad,'data.bin'),/entry-crc-mismatch/);
+  await assert.rejects(fallback.exports.readExactZipEntryFromBuffer(bad,'data.bin'),/entry-crc-mismatch/);
+});
+
+await test('read-only delta batches keep complete paths, bound process fanout and isolate failed roots', async () => {
+  const runtime = {root:'/runtime',entrypoint:'/runtime/tiinex-portable.mjs',nodeExecutable:'node',dispose:async()=>undefined};
+  const roots = Array.from({length:17},(_,i)=>({workspaceId:`w${i}`,root:`/open/w${i}`}));
+  const changed=Array.from({length:45},(_,i)=>({path:`changed-${i}.md`}));
+  const item=id=>({workspaceId:id,state:'changed',delta:{counts:{added:45,removed:0,byteChanged:0,total:45},added:changed,removed:[],byteChanged:[]}});
+  const ready=ids=>({code:0,stdout:JSON.stringify({status:'ready',mode:'two-way',workspaces:ids.map(item)}),stderr:''});
+  const fx=fakeRunner((_key,_index,call)=>ready(call.args[call.args.indexOf('--right-select')+1].split(',')));
+  const values=await compareIncomingWorkspaceToLocalBatch(runtime,'/carrier.zip',roots,fx.runner);
+  assert.equal(values.size,17);assert.equal(fx.calls.length,3);
+  assert.ok(fx.calls.every(call=>call.args.includes('--full')));
+  assert.equal(fx.calls[0].args[fx.calls[0].args.indexOf('--left-kind')+1],'local-frontier');
+  assert.equal(fx.calls[0].args[fx.calls[0].args.indexOf('--left-roots')+1],roots.slice(0,8).map(x=>`${x.workspaceId}=${x.root}`).join(','));
+  for(const entry of values.values())assert.equal(completeWorkspaceDelta(entry).added.length,45);
+  const blocked={code:2,stdout:JSON.stringify({status:'blocked',workspaces:[]}),stderr:''};
+  const fallback=fakeRunner((_key,_index,call)=>{
+    const id=call.args[call.args.indexOf('--right-select')+1];
+    if(call.args.includes('local-frontier') || id==='w1')return blocked;
+    if(id==='w2')return {code:0,stdout:JSON.stringify({status:'ready',workspaces:[{...item(id),delta:{...item(id).delta,added:changed.slice(0,20),omitted:25}}]}),stderr:''};
+    return ready([id]);
+  });
+  const mixed=await compareIncomingWorkspaceToLocalBatch(runtime,'/carrier.zip',[...roots.slice(0,3),{workspaceId:'comma',root:'/path,with-comma'}],fallback.runner);
+  assert.ok(mixed.get('w0'));assert.equal(mixed.get('w1'),null);assert.equal(mixed.get('w2'),null);assert.ok(mixed.get('comma'));
+  assert.equal(fallback.calls.length,5);
+  assert.ok(fallback.calls.some(call=>call.args.includes('/path,with-comma')&&call.args.includes('local-workspace')));
+  assert.equal(completeWorkspaceDelta({...item('w'),state:'locked'}),null);
+  assert.equal(completeWorkspaceDelta({...item('w'),delta:{...item('w').delta,added:changed.slice(0,20)}}),null);
+  assert.equal(completeWorkspaceDelta({...item('w'),delta:{...item('w').delta,added:[...changed.slice(0,44),changed[0]]}}),null);
+  assert.equal(completeWorkspaceDelta({...item('w'),state:'exact'}),null);
+  await assert.rejects(compareIncomingWorkspaceToLocalBatch(runtime,'/carrier.zip',[roots[0],roots[0]],fx.runner),/duplicate-workspace/);
 });
 
 await test('structured Core qualification receipts survive non-zero CLI exit codes', async () => {

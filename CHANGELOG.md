@@ -4,8 +4,6 @@ All notable user-visible changes to Tiinex for VS Code are documented here.
 
 ## Unreleased
 
-## 0.1.13
-
 ### Fixed
 
 - Keep ordinary host operations, including post-stage Git automation, independent of temporary Core release-lock version drift while preserving exact Marketplace qualification and operation-level failure boundaries.
@@ -13,6 +11,9 @@ All notable user-visible changes to Tiinex for VS Code are documented here.
 ### Improved
 
 - Show Incoming review and Replace progress before runtime preparation, reuse the selected runtime for independent Workspace mapping, and avoid inapplicable Merge analysis during Replace. Record phase timings without relaxing carrier, Git or ignored-path checks.
+- Defer the optional Preserve + Merge proof until requested during a dirty Replace; use indexed path overlap checks, bounded file analysis and deduplicated Git commit candidates while retaining mutation-time protection.
+
+- Batch read-only Discovery/Incoming delta comparisons, retain all changed paths rather than compact previews, accelerate archive CRC checks where supported, and share exact carrier bytes within Incoming snapshot materialization. Keep fresh mutation checks and independent rollback directories.
 
 ## 0.1.12
 

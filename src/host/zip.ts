@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { inflateRawSync } from 'node:zlib';
+import * as zlib from 'node:zlib';
 import { safeRelativePath, safeTarget } from '../core/paths';
 
 const MAX_ENTRY_BYTES = 128 * 1024 * 1024;
@@ -134,7 +134,7 @@ function extractEntry(buffer: Buffer, entry: CentralEntry): Buffer {
   const dataOffset = entry.localOffset + 30 + nameBytes + extraBytes;
   requireRange(buffer, dataOffset, entry.compressedBytes);
   const compressed = buffer.subarray(dataOffset, dataOffset + entry.compressedBytes);
-  const data = entry.compression === 0 ? Buffer.from(compressed) : inflateRawSync(compressed, { maxOutputLength: MAX_ENTRY_BYTES });
+  const data = entry.compression === 0 ? Buffer.from(compressed) : zlib.inflateRawSync(compressed, { maxOutputLength: MAX_ENTRY_BYTES });
   if (data.byteLength !== entry.bytes) throw new Error(`tiinex.zip.entry-size-mismatch:${entry.path}`);
   if (crc32(data) !== entry.crc32) throw new Error(`tiinex.zip.entry-crc-mismatch:${entry.path}`);
   return data;
@@ -185,7 +185,8 @@ const CRC_TABLE = (() => {
   return table;
 })();
 function crc32(data: Buffer): number {
+  if (typeof zlib.crc32 === 'function') return zlib.crc32(data) >>> 0;
   let crc = 0xffffffff;
-  for (const byte of data) crc = CRC_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+  for (let i=0;i<data.length;i++) crc = CRC_TABLE[(crc ^ data[i]) & 0xff] ^ (crc >>> 8);
   return (crc ^ 0xffffffff) >>> 0;
 }

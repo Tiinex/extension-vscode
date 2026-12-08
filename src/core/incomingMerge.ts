@@ -79,10 +79,25 @@ function normalizedPath(value: string): string {
   return String(value || '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+|\/+$/g, '');
 }
 
-function pathsOverlap(leftValue: string, rightValue: string): boolean {
-  const left = normalizedPath(leftValue);
-  const right = normalizedPath(rightValue);
-  return Boolean(left && right) && (left === right || left.startsWith(`${right}/`) || right.startsWith(`${left}/`));
+// A path index preserves the existing slash-delimited, case-sensitive
+// overlap semantics. Store complete paths and their proper ancestors once,
+// rather than compare every incoming path with every local path.
+function properAncestors(value: string): string[] {
+  const result: string[] = [];
+  for (let i = value.indexOf('/'); i >= 0; i = value.indexOf('/', i + 1)) {
+    if (i > 0) result.push(value.slice(0, i));
+  }
+  return result;
+}
+
+export function incomingPathOverlapIndex(paths: readonly string[]): (value: string) => boolean {
+  const exact = new Set(paths.map(normalizedPath).filter(Boolean));
+  const ancestors = new Set<string>();
+  for (const value of exact) for (const parent of properAncestors(value)) ancestors.add(parent);
+  return (input: string) => {
+    const value = normalizedPath(input);
+    return Boolean(value && (exact.has(value) || ancestors.has(value) || properAncestors(value).some(parent => exact.has(parent))));
+  };
 }
 
 /**
@@ -98,14 +113,15 @@ export function planIncomingFileUnion(input: IncomingFileUnionPlanInput): Incomi
   const ignored = new Set((input.ignoredPaths || []).map(normalizedPath).filter(Boolean));
   const exact = new Set((input.exactOverlapPaths || []).map(normalizedPath).filter(Boolean));
   const localFileSet = new Set(localFiles);
+  const symlinkOverlap = incomingPathOverlapIndex(localSymlinks);
   const writes: string[] = [];
   const conflicts: string[] = [];
   const blockedConflicts: string[] = [];
 
   for (const relative of incomingFiles) {
     if (ignored.has(relative)) continue;
-    if (localSymlinks.some((item) => pathsOverlap(item, relative))) { blockedConflicts.push(relative); continue; }
-    if (localDirectories.has(relative) || localFiles.some((item) => relative.startsWith(`${item}/`))) { blockedConflicts.push(relative); continue; }
+    if (symlinkOverlap(relative)) { blockedConflicts.push(relative); continue; }
+    if (localDirectories.has(relative) || properAncestors(relative).some((item) => localFileSet.has(item))) { blockedConflicts.push(relative); continue; }
     if (!localFileSet.has(relative)) { writes.push(relative); continue; }
     if (!exact.has(relative)) conflicts.push(relative);
   }
@@ -118,11 +134,13 @@ export function planIncomingFileUnion(input: IncomingFileUnionPlanInput): Incomi
 }
 
 /**
- * Replace does not consume merge topology or overlap proofs. Only compute
- * them for an actual Merge or when Preserve + Merge is an eligible choice
- * for a dirty Replace. A later change of Git state cannot turn an absent
- * merge proof into permission to preserve; the caller rechecks Git state.
+ * A Replace never consumes a Merge proof unless the operator first requests
+ * the optional alternative. Eligibility to request the proof is not proof.
  */
-export function incomingNeedsMergeAnalysis(strategy: 'merge' | 'replace', stagePolicy: 'yes' | 'no', clean: boolean, branchDiffers: boolean): boolean {
-  return strategy === 'merge' || (stagePolicy === 'no' && !clean && !branchDiffers);
+export function incomingNeedsMergeAnalysis(strategy: 'merge' | 'replace'): boolean {
+  return strategy === 'merge';
+}
+
+export function incomingCanRequestPreserve(stagePolicy: 'yes' | 'no', clean: boolean, branchDiffers: boolean): boolean {
+  return stagePolicy === 'no' && !clean && !branchDiffers;
 }

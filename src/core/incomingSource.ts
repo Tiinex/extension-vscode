@@ -1,5 +1,5 @@
 import { createReadStream } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 
@@ -41,6 +41,20 @@ export async function incomingSourceStatus(input: IncomingQualifiedSource, optio
     // An unreadable source must never be mistaken for a byte-exact carrier.
     throw error;
   }
+}
+
+/** Read a single operation-local carrier snapshot bound to the exact indexed
+ * bytes. Retaining this buffer for all selected Workspace extractions avoids
+ * repeated whole-carrier reads and prevents temporary path replacement from
+ * substituting the bytes used for a materialized snapshot. The independent
+ * before-mutation check of the on-disk source remains mandatory. */
+export async function readQualifiedIncomingBytes(input: IncomingQualifiedSource): Promise<Buffer> {
+  const data = await readFile(path.resolve(input.packagePath));
+  if (data.byteLength !== input.bytes || !/^[a-f0-9]{64}$/i.test(input.sourceSha256 || '') ||
+      createHash('sha256').update(data).digest('hex') !== input.sourceSha256!.toLowerCase()) {
+    throw new Error('tiinex.incoming-apply.source-changed:' + incomingSourceUnavailableMessage('changed'));
+  }
+  return data;
 }
 
 export function incomingSourceUnavailableMessage(status: 'missing' | 'changed'): string {

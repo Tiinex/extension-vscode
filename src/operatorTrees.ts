@@ -1,4 +1,3 @@
-import { orderedBoundedMap } from './core/orderedBoundedMap';
 import path from 'node:path';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
@@ -16,7 +15,7 @@ import { applyExactHandoffEndpointSelection, applyHandoffEndpointAuthoringSelect
 import { ArtifactAuthoringCatalog, ArtifactDraftParent, clearArtifactAuthoringCaches, loadArtifactAuthoringCatalog, invalidateArtifactAuthoringCatalog, loadArtifactAuthoringModel, prepareArtifactDraft, PreparedArtifactDraft, qualifyArtifactDraftParent, qualifyPinnedHistoricalEvidenceParent, qualifyExistingHandoff, writePreparedArtifactDraft } from './authoring';
 import { initializeWorkspaceDirectory } from './workspaceInitialization';
 
-import { compareIncomingWorkspaceToLocal, groundPackageForReview, GroundingResult, orientPackage, prepareBundledRuntime, prepareHostCoreRuntime, preparePackageRuntimeWithRecovery, projectHandoffCarrierMajorFrontier, projectHandoffCarrierMajorAllocation, projectHandoffCarrierTransportName, manufactureHandoffPackage, projectPackageTransport, projectTransportCompletion, TransportCompletionReceipt, projectWorkspaceCarrierEntry, projectWorkspacePartyCatalog, WorkspacePartyCatalogRequest, WorkspacePartyCatalogResult, projectTransitionNeighborhood, selectedBootstrapContentRoots } from './tiinex/bootstrap';
+import { compareIncomingWorkspaceToLocalBatch, completeWorkspaceDelta, groundPackageForReview, GroundingResult, orientPackage, prepareBundledRuntime, prepareHostCoreRuntime, preparePackageRuntimeWithRecovery, projectHandoffCarrierMajorFrontier, projectHandoffCarrierMajorAllocation, projectHandoffCarrierTransportName, manufactureHandoffPackage, projectPackageTransport, projectTransportCompletion, TransportCompletionReceipt, projectWorkspaceCarrierEntry, projectWorkspacePartyCatalog, WorkspacePartyCatalogRequest, WorkspacePartyCatalogResult, projectTransitionNeighborhood, selectedBootstrapContentRoots } from './tiinex/bootstrap';
 import { applyIncomingWorkspaces, IncomingApplyStrategy } from './incomingApply';
 import { detectOutgoingSourcePreset, operatorMatchedWorkspaceIds, OUTGOING_SOURCE_PRESET_MODES, outgoingSourcePresetLabel, OutgoingSourcePresetMode, projectOutgoingSourcePreset, resolveExclusiveWorkspaceSourceSelection, resolvePrioritizedWorkspaceDuplicates } from './core/sourceSelection';
 import { comparePackageRecency, rootOutgoingLabel, rootOutgoingPrefix } from './core/outgoingUx';
@@ -5300,30 +5299,25 @@ The Handoff can remain schema-valid, but Core can materialize semantic endpoint 
       try {
         const local = await loadIncomingLocalWorkspaceChoices(this.extensionPath, runtime);
         const localById = new Map(local.map((item) => [item.workspaceId, item]));
-        const entries = await orderedBoundedMap(index.workspaces, 3, async (workspace): Promise<[string, WorkspaceDeltaView]> => {
-          const match = localById.get(workspace.workspaceId);
-          if (!match) return [workspace.workspaceId, { state: 'local-missing', added: 0, modified: 0, removed: 0, incomingPaths: new Set<string>() }];
-          try {
-            const result = await compareIncomingWorkspaceToLocal(runtime, index.packagePath, match.root, workspace.workspaceId);
-            const item = (result.workspaces || []).find((candidate) => candidate.workspaceId === workspace.workspaceId);
-            if (!item) throw new Error('workspace delta missing');
-            const delta: any = item.delta || {};
-            const pathOf = (value: any): string => normalizePath(typeof value === 'string' ? value : value?.path || '');
-            const incomingPaths = new Set<string>([
-              ...(delta.added || []).map(pathOf),
-              ...(delta.byteChanged || []).map(pathOf)
-            ].filter(Boolean));
-            const counts = delta.counts || {};
-            return [workspace.workspaceId, {
-              state: String(item.state || '') === 'exact' ? 'exact' : 'changed',
-              added: Number(counts.added || 0),
-              modified: Number(counts.byteChanged || 0),
-              removed: Number(counts.removed || 0),
-              incomingPaths
-            }];
-          } catch {
-            return [workspace.workspaceId, { state: 'unavailable', added: 0, modified: 0, removed: 0, incomingPaths: new Set<string>() }];
-          }
+        const bindings = index.workspaces.flatMap(workspace => {
+          const match=localById.get(workspace.workspaceId);
+          return match ? [{workspaceId:workspace.workspaceId,root:match.root}] : [];
+        });
+        const comparisons=await compareIncomingWorkspaceToLocalBatch(runtime,index.packagePath,bindings);
+        const entries = index.workspaces.map((workspace): [string, WorkspaceDeltaView] => {
+          if (!localById.has(workspace.workspaceId)) return [workspace.workspaceId, { state: 'local-missing', added: 0, modified: 0, removed: 0, incomingPaths: new Set<string>() }];
+          const item=comparisons.get(workspace.workspaceId);
+          const delta=completeWorkspaceDelta(item ?? undefined);
+          if (!delta) return [workspace.workspaceId, { state: 'unavailable', added: 0, modified: 0, removed: 0, incomingPaths: new Set<string>() }];
+          const pathOf = (value: string | {path:string}): string => normalizePath(typeof value === 'string' ? value : value.path);
+          const incomingPaths = new Set([...(delta.added || []).map(pathOf),...(delta.byteChanged || []).map(pathOf)]);
+          return [workspace.workspaceId, {
+            state: item!.state === 'exact' ? 'exact' : 'changed',
+            added: delta.counts!.added!,
+            modified: delta.counts!.byteChanged!,
+            removed: delta.counts!.removed!,
+            incomingPaths
+          }];
         });
         return { workspaces: new Map(entries) };
       } finally { await runtime.dispose(); }

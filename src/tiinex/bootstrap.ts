@@ -2,10 +2,11 @@ import { qualifyInstalledCore } from '../host/corePackageBinding';
 import os from 'node:os';
 import path from 'node:path';
 import { mkdir, mkdtemp, rm, writeFile, access, readFile, realpath } from 'node:fs/promises';
-import { extractZipBuffer, readExactZipEntryFromFile, sha256Hex } from '../host/zip';
+import { extractZipBuffer, readExactZipEntryFromBuffer, sha256Hex } from '../host/zip';
 import { nodeProcessEnvironment, ProcessRunner, runChecked, runProcess } from '../host/process';
 import { preferredNodeExecutable } from '../host/nodeExecutable';
 import { LandingPlan, OrientResult } from './types';
+import { orderedBoundedMap } from '../core/orderedBoundedMap';
 
 const BOOTSTRAP_MANIFEST_ROOT = 'tiinex.bootstrap';
 const BOOTSTRAP_MANIFEST_PATH = `${BOOTSTRAP_MANIFEST_ROOT}/manifest.json`;
@@ -145,10 +146,11 @@ export async function preparePackageRuntime(
   const descriptorPath = String(bootstrapInspection?.descriptorPath || '').trim();
   const payloadPath = String(bootstrapInspection?.payloadPath || '').trim();
   if (String(bootstrapInspection?.status || '').toLowerCase() !== 'valid' || !descriptorPath || !payloadPath) throw new Error('tiinex.bootstrap.qualified-coordinates-required');
-  const trace = (await readExactZipEntryFromFile(packagePath, descriptorPath)).toString('utf8');
+  const carrier = await readFile(packagePath);
+  const trace = (await readExactZipEntryFromBuffer(carrier, descriptorPath)).toString('utf8');
   const payloadDescriptor = parseBootstrapPayloadDescriptor(trace);
   if (payloadDescriptor.packagePath !== payloadPath) throw new Error(`tiinex.bootstrap.payload-path-mismatch:${payloadDescriptor.packagePath}:${payloadPath}`);
-  const payload = await readExactZipEntryFromFile(packagePath, payloadPath);
+  const payload = await readExactZipEntryFromBuffer(carrier, payloadPath);
   if (payload.byteLength !== payloadDescriptor.bytes) throw new Error(`tiinex.bootstrap.byte-size-mismatch:${payload.byteLength}:${payloadDescriptor.bytes}`);
   if (sha256Hex(payload) !== payloadDescriptor.sha256) throw new Error('tiinex.bootstrap.sha256-mismatch');
   const root = await mkdtemp(path.join(os.tmpdir(), 'tiinex-vscode-bootstrap-'));
@@ -606,9 +608,9 @@ export interface SourceFrontierComparisonResult {
     state: string;
     delta?: {
       counts?: { added?: number; removed?: number; byteChanged?: number; total?: number };
-      added?: string[];
-      removed?: string[];
-      byteChanged?: string[];
+      added?: Array<string | { path: string }>;
+      removed?: Array<string | { path: string }>;
+      byteChanged?: Array<string | { path: string }>;
       omitted?: number;
     } | null;
   }>;
@@ -633,7 +635,8 @@ export async function compareIncomingWorkspaceToLocal(
   packagePath: string,
   localRoot: string,
   workspaceId: string,
-  runner: ProcessRunner = runProcess
+  runner: ProcessRunner = runProcess,
+  full = false
 ): Promise<SourceFrontierComparisonResult> {
   const id = String(workspaceId || '').trim();
   if (!packagePath || !localRoot || !id) throw new Error('tiinex.source-frontier.compare-input-required');
@@ -644,7 +647,8 @@ export async function compareIncomingWorkspaceToLocal(
     '--left-id', id,
     '--right-kind', 'handoff-package',
     '--right', packagePath,
-    '--right-select', id
+    '--right-select', id,
+    ...(full ? ['--full'] : [])
   ], runner);
   if (String(result.status || '').toLowerCase() !== 'ready') {
     const finding = (result.actionableFindings || [])[0];
@@ -654,6 +658,82 @@ export async function compareIncomingWorkspaceToLocal(
     throw new Error(`tiinex.source-frontier.workspace-missing:${id}`);
   }
   return result;
+}
+
+
+export type CompleteWorkspaceDelta = NonNullable<SourceFrontierComparisonResult['workspaces'][number]['delta']>;
+
+// A delta tree hides unchanged paths. A compact preview, unknown state, or
+// truncated path list is not sufficient evidence to hide any path.
+export function completeWorkspaceDelta(item: SourceFrontierComparisonResult['workspaces'][number] | undefined): CompleteWorkspaceDelta | null {
+  if (!item || (item.state !== 'exact' && item.state !== 'changed')) return null;
+  const delta = item.delta;
+  if (!delta || !delta.counts || (delta.omitted !== undefined && delta.omitted !== 0)) return null;
+  const { counts } = delta;
+  for (const key of ['added','removed','byteChanged'] as const) {
+    const list = delta[key];
+    const count = counts[key];
+    if (!Array.isArray(list) || !Number.isSafeInteger(count) || count !== list.length) return null;
+    const paths = list.map(value => typeof value === 'string' ? value : value?.path);
+    if (paths.some(value => typeof value !== 'string' || !value) || new Set(paths).size !== count) return null;
+  }
+  const total = counts.added! + counts.removed! + counts.byteChanged!;
+  if (counts.total !== total || (item.state === 'exact' ? total !== 0 : total === 0)) return null;
+  return delta;
+}
+
+type WorkspaceComparisonItem = SourceFrontierComparisonResult['workspaces'][number];
+
+/** Read-only UI delta projection. Each bounded batch independently uses the
+ * existing shared Core multi-root comparison contract. No preview is reused
+ * as mutation authority. Fall back to the exact single-root comparison for
+ * old runtimes, unrepresentable flags or a failed batch, without hiding the
+ * successfully qualified siblings of a blocked Workspace. */
+export async function compareIncomingWorkspaceToLocalBatch(
+  runtime: PackageRuntime,
+  packagePath: string,
+  roots: ReadonlyArray<{ workspaceId: string; root: string }>,
+  runner: ProcessRunner = runProcess
+): Promise<Map<string, WorkspaceComparisonItem | null>> {
+  const out = new Map<string, WorkspaceComparisonItem | null>();
+  const individually = async (group: typeof roots) => {
+    const results = await orderedBoundedMap(group, 3, async ({workspaceId,root}) => {
+      try {
+        const result = await compareIncomingWorkspaceToLocal(runtime,packagePath,root,workspaceId,runner,true);
+        const item = result.workspaces.find(value=>value.workspaceId===workspaceId);
+        return [workspaceId,completeWorkspaceDelta(item) ? item! : null] as const;
+      } catch { return [workspaceId,null] as const; }
+    });
+    for (const [id,item] of results) out.set(id,item);
+  };
+  if (new Set(roots.map(item=>item.workspaceId)).size !== roots.length) throw new Error('tiinex.source-frontier.duplicate-workspace');
+  // The existing CLI root binding uses comma-separated id=path values.
+  // Never reinterpret a valid filesystem path containing a comma, and keep
+  // the argument comfortably below the Windows process command-line limit.
+  const canBatch = (item: typeof roots[number]) => /^[a-zA-Z0-9._-]+$/.test(item.workspaceId) && !!item.root && item.root === item.root.trim() && !item.root.includes(',');
+  const regular = roots.filter(canBatch);
+  const exceptional = roots.filter(item=>!canBatch(item));
+  for (let offset=0;offset<regular.length;offset+=8) {
+    const group=regular.slice(offset,offset+8);
+    const bindings=group.map(item=>`${item.workspaceId}=${item.root}`).join(',');
+    if (group.length===1 || bindings.length>12000) { await individually(group); continue; }
+    try {
+      const result = await runTiinexJson<SourceFrontierComparisonResult>(runtime,[
+        'compare-source-frontiers','--left-kind','local-frontier','--left-roots',bindings,
+        '--right-kind','handoff-package','--right',packagePath,'--right-select',group.map(item=>item.workspaceId).join(','),'--full'
+      ],runner);
+      if (result.status !== 'ready' || !Array.isArray(result.workspaces) || result.workspaces.length !== group.length || new Set(result.workspaces.map(item=>item.workspaceId)).size !== group.length) throw new Error('tiinex.source-frontier.batch-unqualified');
+      const retry: Array<typeof roots[number]> = [];
+      for (const binding of group) {
+        const item=result.workspaces.find(value=>value.workspaceId===binding.workspaceId);
+        if (completeWorkspaceDelta(item)) out.set(binding.workspaceId,item!);
+        else retry.push(binding);
+      }
+      if (retry.length) await individually(retry);
+    } catch { await individually(group); }
+  }
+  await individually(exceptional);
+  return out;
 }
 
 export interface EditorAssistanceResult {
