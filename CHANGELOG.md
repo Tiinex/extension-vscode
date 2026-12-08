@@ -4,7 +4,7 @@ All notable user-visible changes to Tiinex for VS Code are documented here.
 
 ## Unreleased
 
-## 0.1.13
+## 0.1.14
 
 ### Fixed
 
