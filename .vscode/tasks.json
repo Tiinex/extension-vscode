@@ -222,7 +222,7 @@
         "clear": true,
         "showReuseMessage": false
       },
-      "detail": "Qualify published dependencies, run release and transition tests, build and verify the official VSIX; never upload."
+      "detail": "Auto-bump patch, qualify published dependencies, commit generated release metadata, run all gates and push the verified release commit; manual Marketplace upload only."
     }
   ]
 }

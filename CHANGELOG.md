@@ -4,6 +4,10 @@ All notable user-visible changes to Tiinex for VS Code are documented here.
 
 ## Unreleased
 
+### Improved
+
+- Prepare Marketplace releases in one task: synchronize patch version, dependency pins and release notes; commit only generated metadata and push after all verification gates, with retry of a pending local release.
+
 ## 0.1.14
 
 ### Fixed
