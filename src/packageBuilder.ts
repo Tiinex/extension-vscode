@@ -13,7 +13,7 @@ import { appendHostCarrierProgressionArgs } from './tiinex/hostManufactureContra
 import { exactRouteByKey, routeChoiceKey } from './core/operatorModel';
 import { repositoryContainsPath, sameRepositoryRoot } from './core/repositoryPath';
 import { presentActionableFindings } from './core/findingPresentation';
-import { extractZipBuffer, readExactZipEntryFromFile, readExactZipEntryFromBuffer, sha256Hex } from './host/zip';
+import { extractZipFile, withZipFile, withZipEntryFile, withZipSnapshot } from './host/zip';
 import { representativeWorkspaceChoicesForRoot } from './core/workspaceChoice';
 import { qualifiedIncomingRootChoices, exactIncomingWorkspaceMap } from './core/incomingWorkspaceMapping';
 import { ParticipantProjection, QualifiedParticipantRole } from './core/participantProjection';
@@ -345,8 +345,7 @@ async function qualifyIncomingWorkspaceSources(runtime: Awaited<ReturnType<typeo
     const prepared = preparedCore?.source === source ? preparedCore : undefined;
     const root = prepared?.root || path.join(scratch, `incoming-${index}-${workspaceId.replace(/[^a-z0-9._-]+/gi, '-')}`);
     if (!prepared) {
-      const archive = await readExactZipEntryFromFile(source.packagePath, source.archivePath);
-      await extractZipBuffer(archive, root);
+      await withZipFile(source.packagePath, outer => withZipEntryFile(outer, source.archivePath, archive => extractZipFile(archive, root)));
     }
     const projected = await projectWorkspacePackageSources(runtime, [root]);
     const matches = (projected.candidates || []).filter((item) => item.workspaceId === workspaceId);
@@ -737,7 +736,7 @@ async function prepareSelectedCoreManufactureRuntime(extensionPath: string, inpu
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       }
     }
-    let incomingCore: { source: IncomingPackageWorkspaceSource; archive: Buffer } | null = null;
+    let incomingCore: { source: IncomingPackageWorkspaceSource; archive: string; archiveSha256: string } | null = null;
     // Read each outer carrier once while determining whether an explicitly
     // selected archive contains Core. Never execute an ordinary archive just
     // because its Workspace happens to be named "core".
@@ -748,19 +747,31 @@ async function prepareSelectedCoreManufactureRuntime(extensionPath: string, inpu
       byCarrier.set(key, [...(byCarrier.get(key) || []), candidate]);
     }
     for (const [packagePath, candidates] of byCarrier) {
-      const carrier = await readFile(packagePath);
-      for (const candidate of candidates) {
-        const archive = await readExactZipEntryFromBuffer(carrier, candidate.archivePath);
-        let manifest: Buffer;
-        try { manifest = await readExactZipEntryFromBuffer(archive, 'package.json'); }
-        catch (error) {
-          if (String((error as Error).message) === 'tiinex.zip.entry-missing:package.json') continue;
-          throw error;
+      const selected = await withZipSnapshot(packagePath, snapshot => withZipFile(snapshot, async carrier => {
+        let found: { source: IncomingPackageWorkspaceSource; archive: string; archiveSha256: string } | null = null;
+        for (const candidate of candidates) {
+          // Retain only a selected executable Core archive. Ordinary large
+          // archives are spooled and released immediately after manifest read.
+          const folder = await mkdtemp(path.join(scratch, 'core-probe-'));
+          const archive = path.join(folder, 'workspace.zip');
+          let keep = false;
+          try {
+            const identity = await carrier.write(candidate.archivePath, archive);
+            let manifest: Buffer;
+            try { manifest = await withZipFile(archive, zip => zip.read('package.json')); }
+            catch (error) {
+              if (String((error as Error).message) === 'tiinex.zip.entry-missing:package.json') continue;
+              throw error;
+            }
+            if (!isCorePackageManifest(manifest)) continue;
+            if (found || incomingCore || localCore.length) throw new Error('tiinex.package-builder.core-source-ambiguous');
+            found = { source: candidate, archive, archiveSha256: identity.sha256 };
+            keep = true;
+          } finally { if (!keep) await rm(folder, { recursive: true, force: true }); }
         }
-        if (!isCorePackageManifest(manifest)) continue;
-        if (incomingCore || localCore.length) throw new Error('tiinex.package-builder.core-source-ambiguous');
-        incomingCore = { source: candidate, archive };
-      }
+        return found;
+      }));
+      if (selected) incomingCore = selected;
     }
     if (localCore.length > 1) throw new Error('tiinex.package-builder.core-source-ambiguous');
     if (localCore.length === 1) return { runtime: await prepareSelectedHostCoreRuntime(extensionPath, localCore[0].root, openWorkspaceRoots(), nodeExecutable()), local, incoming };
@@ -769,16 +780,16 @@ async function prepareSelectedCoreManufactureRuntime(extensionPath: string, inpu
       // by filename. Check the Core-qualified exact Workspace binding and
       // digest before materializing or executing it. The manufacture gate will
       // additionally compare the source representation against the runtime.
-      const { source, archive } = incomingCore;
+      const { source, archive, archiveSha256 } = incomingCore;
       const orientation = await inspectPackageOrientation(await hostRuntime(), path.resolve(source.packagePath));
       const matches = (orientation.workspaces || []).filter(item => item.workspaceId === source.workspaceId);
       const binding = matches[0];
-      if (orientation.status !== 'ready' || matches.length !== 1 || binding.qualification !== 'qualified' || binding.archivePath !== source.archivePath || binding.archiveSha256 !== sha256Hex(archive) || binding.bindingState !== 'verified' || binding.coverage !== 'complete') {
+      if (orientation.status !== 'ready' || matches.length !== 1 || binding.qualification !== 'qualified' || binding.archivePath !== source.archivePath || binding.archiveSha256 !== archiveSha256 || binding.bindingState !== 'verified' || binding.coverage !== 'complete') {
         throw new Error(`tiinex.package-builder.core-source-incoming-unqualified:${source.workspaceId}`);
       }
       const root = path.join(scratch, 'selected-core-runtime');
       await mkdir(root, { recursive: true });
-      await extractZipBuffer(archive, root);
+      await extractZipFile(archive, root);
       return { runtime: await prepareSelectedHostCoreRuntime(extensionPath, root, openWorkspaceRoots(), nodeExecutable()), local, incoming, preparedCore: { source, root } };
     }
     const fallback = await hostRuntime();

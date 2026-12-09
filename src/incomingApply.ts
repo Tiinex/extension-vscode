@@ -4,10 +4,10 @@ import { access, copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, readl
 import * as vscode from 'vscode';
 import { preferredNodeExecutable } from './host/nodeExecutable';
 import { IndexedCarrierPackage, IndexedCarrierWorkspace } from './carrierIndex';
-import { incomingSourceStatus, incomingSourceUnavailableMessage, readQualifiedIncomingBytes } from './core/incomingSource';
+import { incomingSourceStatus, incomingSourceUnavailableMessage, copyQualifiedIncomingSnapshot } from './core/incomingSource';
 import { loadIncomingLocalWorkspaceChoices, PackageWorkspaceChoice } from './packageBuilder';
 import { compareIncomingWorkspaceToLocal, prepareBundledRuntime, prepareHostCoreRuntime, projectWorkspacePackageSources, SourceFrontierComparisonResult, WorkspacePackageSourcesResult } from './tiinex/bootstrap';
-import { extractZipBuffer, inspectZipBuffer, readExactZipEntryFromBuffer } from './host/zip';
+import { withZipFile, withZipEntryFile } from './host/zip';
 import { safeRelativePath, safeTarget } from './core/paths';
 import {
   changedPathsBetween,
@@ -192,16 +192,16 @@ async function qualifyWorkspaceRoot(runtime: Awaited<ReturnType<typeof prepareBu
   return matches[0];
 }
 
-async function materializeSnapshot(runtime: Awaited<ReturnType<typeof prepareBundledRuntime>>, carrierBytes: Buffer, workspace: IndexedCarrierWorkspace, scratch: string, ordinal: number): Promise<SnapshotMaterial> {
+async function materializeSnapshot(runtime: Awaited<ReturnType<typeof prepareBundledRuntime>>, carrierSnapshot: string, workspace: IndexedCarrierWorkspace, scratch: string, ordinal: number): Promise<SnapshotMaterial> {
   if (!workspace.archivePath) throw new Error(`tiinex.incoming-apply.archive-missing:${workspace.workspaceId}`);
-  const archive = await readExactZipEntryFromBuffer(carrierBytes, workspace.archivePath);
-  const entries = await inspectZipBuffer(archive);
-  const files = entries.filter((entry) => !entry.directory).map((entry) => safeRelativePath(entry.path));
-  if (files.some((item) => item === '.git' || item.startsWith('.git/'))) throw new Error(`tiinex.incoming-apply.incoming-git-path:${workspace.workspaceId}`);
-  const root = path.join(scratch, `i${ordinal}`);
-  await extractZipBuffer(archive, root);
-  const candidate = await qualifyWorkspaceRoot(runtime, root, workspace.workspaceId);
-  return { workspace, root, files, candidate };
+  return withZipFile(carrierSnapshot, outer => withZipEntryFile(outer, workspace.archivePath, filename => withZipFile(filename, async archive => {
+    const files = archive.entries.filter((entry) => !entry.directory).map((entry) => safeRelativePath(entry.path));
+    if (files.some((item) => item === '.git' || item.startsWith('.git/'))) throw new Error(`tiinex.incoming-apply.incoming-git-path:${workspace.workspaceId}`);
+    const root = path.join(scratch, `i${ordinal}`);
+    await archive.extract(root);
+    const candidate = await qualifyWorkspaceRoot(runtime, root, workspace.workspaceId);
+    return { workspace, root, files, candidate };
+  })));
 }
 
 async function walkTree(root: string): Promise<TreeInventory> {
@@ -713,7 +713,7 @@ export async function applyIncomingWorkspaces(extensionPath: string, index: Inde
           const exactWorkspaceIds: string[] = [];
           const operationStagePolicy = landingStagePolicy();
           let ordinal = 0;
-          let carrierBytes: Buffer | undefined;
+          let carrierSnapshot: string | undefined;
           for (const workspaceId of requested) {
             const workspace = index.workspaces.find((item) => item.workspaceId === workspaceId);
             if (!workspace) throw new Error(`tiinex.incoming-apply.workspace-missing:${workspaceId}`);
@@ -760,8 +760,8 @@ export async function applyIncomingWorkspaces(extensionPath: string, index: Inde
             const snapshotStarted = Date.now();
             // Read exact indexed bytes once for all materialized snapshots in
             // this operation; never use preview cache as mutation authority.
-            carrierBytes ??= await readQualifiedIncomingBytes(index);
-            const snapshot = await materializeSnapshot(runtime, carrierBytes, workspace, scratch, ordinal++);
+            carrierSnapshot ??= await copyQualifiedIncomingSnapshot(index, path.join(scratch, 'qualified-carrier.zip'));
+            const snapshot = await materializeSnapshot(runtime, carrierSnapshot, workspace, scratch, ordinal++);
             console.info(`Tiinex Incoming ${workspaceId} snapshot materialization and qualification: ${Date.now()-snapshotStarted} ms`);
             try {
               const planStarted = Date.now();
@@ -773,7 +773,8 @@ export async function applyIncomingWorkspaces(extensionPath: string, index: Inde
               throw error;
             }
           }
-          carrierBytes = undefined;
+          if (carrierSnapshot) await rm(carrierSnapshot, { force: true });
+          carrierSnapshot = undefined;
           if (!plans.length) {
             if (exactWorkspaceIds.length) await vscode.window.showInformationMessage(`Tiinex comparison: ${exactWorkspaceIds.join(', ')} already match Incoming exactly.`);
             return { affectedWorkspaceIds: [], conflictWorkspaceIds: [] };

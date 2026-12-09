@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { constants } from 'node:fs';
-import { copyFile, link, lstat, mkdir, mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
-import { createHash } from 'node:crypto';
+import { copyFile, link, lstat, mkdir, mkdtemp, readdir, rm, stat } from 'node:fs/promises';
+import { sha256File } from './zip';
 import { checkedCarrierFilename } from '../core/carrierFilename';
 
 export type CarrierDestinationState = 'absent' | 'identical' | 'different';
@@ -31,9 +31,7 @@ export async function inspectCarrierDestination(source: string, folder: string, 
     throw error;
   }
   if (!info.isFile() || info.isSymbolicLink()) throw new Error('tiinex.package-builder.output-exists-different');
-  const [existing, prepared] = await Promise.all([readFile(destination), readFile(source)]);
-  const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
-  return existing.length === prepared.length && hash(existing) === hash(prepared) ? 'identical' : 'different';
+  return info.size === (await stat(source)).size && await sha256File(destination) === await sha256File(source) ? 'identical' : 'different';
 }
 
 /** Complete the file in destination-local staging, then link it into place.
@@ -55,9 +53,7 @@ export async function publishCarrierFile(source: string, folder: string, filenam
       }
       const info = await lstat(destination);
       if (!info.isFile() || info.isSymbolicLink()) throw new Error('tiinex.package-builder.output-exists-different');
-      const [existing, prepared] = await Promise.all([readFile(destination), readFile(candidate)]);
-      const hash = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
-      if (existing.length !== prepared.length || hash(existing) !== hash(prepared)) throw new Error('tiinex.package-builder.output-exists-different');
+      if (info.size !== (await stat(candidate)).size || await sha256File(destination) !== await sha256File(candidate)) throw new Error('tiinex.package-builder.output-exists-different');
     }
     return destination;
   } finally { await rm(stage, { recursive: true, force: true }); }

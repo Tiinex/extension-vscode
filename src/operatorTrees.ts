@@ -2,7 +2,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { FSWatcher, watch } from 'node:fs';
-import { mkdir, readFile, readdir, rm, stat } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
 import * as vscode from 'vscode';
 import { preferredNodeExecutable } from './host/nodeExecutable';
 import { indexCarrierPackage, indexLocalWorkspace, indexLocalWorkspaceFiles, discoveryPackages, IndexedCarrierPackage, IndexedWorkspaceFile } from './carrierIndex';
@@ -20,7 +20,7 @@ import { applyIncomingWorkspaces, IncomingApplyStrategy } from './incomingApply'
 import { detectOutgoingSourcePreset, operatorMatchedWorkspaceIds, OUTGOING_SOURCE_PRESET_MODES, outgoingSourcePresetLabel, OutgoingSourcePresetMode, projectOutgoingSourcePreset, resolveExclusiveWorkspaceSourceSelection, resolvePrioritizedWorkspaceDuplicates } from './core/sourceSelection';
 import { comparePackageRecency, rootOutgoingLabel, rootOutgoingPrefix } from './core/outgoingUx';
 import { incomingReviewPresentation, incomingReviewReady, IncomingReviewDecision } from './core/incomingReview';
-import { incomingSourceStatus, incomingSourceUnavailableMessage } from './core/incomingSource';
+import { incomingSourceStatus, incomingSourceUnavailableMessage, copyQualifiedIncomingSnapshot } from './core/incomingSource';
 import { waitForStableFile } from './core/stableFile';
 import { artifactAuthoringCandidateCapability, partyReferenceAuthoringFillValue, partyReferenceCandidateSatisfiesAffordance } from './core/artifactAuthoringCandidateSource';
 import { dedupeTransitionPresetCandidates, projectTransitionAuthoringPresets, selectCompletedTransitionPresetCandidates } from './core/artifactAuthoringPresets';
@@ -29,7 +29,7 @@ import { renderDeletedReductionSourceContext } from './core/reductionDeletionPre
 import { revealFileInNativeFolder } from './host/reveal';
 import { existingCarrierFilenames } from './host/carrierPublish';
 import { inspectDirtyWorkspaces, resetDirtyWorkspaces, stageAllWorkspaces } from './commit';
-import { extractZipBuffer, readExactZipEntryFromBuffer, readExactZipEntryFromFile } from './host/zip';
+import { extractZipFile, readExactZipEntryFromFile, withZipFile, withZipEntryFile, sha256File } from './host/zip';
 import { ArtifactAuthoringSubmission, openArtifactAuthoringPanel } from './artifactAuthoringPanel';
 import { sameRepositoryRoot } from './core/repositoryPath';
 import { localArtifactReference } from './core/artifactReferencePicker';
@@ -383,12 +383,14 @@ const MATERIAL_WORKSPACE_ID = /^[A-Za-z0-9._-]+$/;
 interface MaterialSourceSnapshot {
   key: string;
   index: IndexedCarrierPackage;
-  outer: Buffer;
+  outer: string;
+  scratch: string;
   availableTargets: Set<string>;
 }
 
 class MaterialProvider implements vscode.TextDocumentContentProvider, vscode.DocumentLinkProvider, vscode.Disposable {
   private readonly sources = new Map<string, MaterialSourceSnapshot>();
+  private disposed = false;
 
   async uriFor(index: IndexedCarrierPackage, workspaceId: string, filePath: string): Promise<vscode.Uri> {
     const source = await this.source(index);
@@ -400,12 +402,11 @@ class MaterialProvider implements vscode.TextDocumentContentProvider, vscode.Doc
     const source = this.sources.get(target.sourceKey);
     if (!source) throw new Error(`tiinex.material.source-unavailable:${target.sourceKey}`);
     if (target.workspaceId === MATERIAL_CARRIER_SCOPE) {
-      return (await readExactZipEntryFromBuffer(source.outer, target.path)).toString('utf8');
+      return (await readExactZipEntryFromFile(source.outer, target.path)).toString('utf8');
     }
     const workspace = source.index.workspaces.find((item) => item.workspaceId === target.workspaceId);
     if (!workspace?.archivePath) throw new Error(`tiinex.material.workspace-unavailable:${target.workspaceId}`);
-    const archive = await readExactZipEntryFromBuffer(source.outer, workspace.archivePath);
-    return (await readExactZipEntryFromBuffer(archive, target.path)).toString('utf8');
+    return withZipFile(source.outer, outer => withZipEntryFile(outer, workspace.archivePath, async archive => (await readExactZipEntryFromFile(archive, target.path)).toString('utf8')));
   }
 
   provideDocumentLinks(document: vscode.TextDocument): vscode.DocumentLink[] {
@@ -433,25 +434,32 @@ class MaterialProvider implements vscode.TextDocumentContentProvider, vscode.Doc
     return links;
   }
 
-  dispose(): void { this.sources.clear(); }
+  dispose(): void { this.disposed = true; for (const source of this.sources.values()) void rm(source.scratch, { recursive: true, force: true }).catch(error => console.warn('Tiinex preview scratch cleanup failed', error)); this.sources.clear(); }
 
   private async source(index: IndexedCarrierPackage): Promise<MaterialSourceSnapshot> {
     const resolved = path.resolve(index.packagePath);
-    const before = await stat(resolved);
-    if (!before.isFile() || before.size !== index.bytes || before.mtimeMs !== index.mtimeMs) throw new Error('tiinex.material.source-changed');
-    const outer = await readFile(resolved);
-    const after = await stat(resolved);
-    if (!after.isFile() || after.size !== index.bytes || after.mtimeMs !== index.mtimeMs || outer.byteLength !== index.bytes) throw new Error('tiinex.material.source-changed');
-    const digest = createHash('sha256').update(outer).digest('hex');
-    const key = digest.slice(0, 32);
+    if (this.disposed) throw new Error('tiinex.material.source-unavailable');
+    if (!/^[a-f0-9]{64}$/i.test(index.sourceSha256 || '') || await incomingSourceStatus(index, { verifyBytes: true }) !== 'current') throw new Error('tiinex.material.source-changed');
+    const key = index.sourceSha256.toLowerCase();
     const existing = this.sources.get(key);
     if (existing) return existing;
+    const scratch = await mkdtemp(path.join(os.tmpdir(), 'tiinex-preview-'));
+    let outer: string;
+    try { outer = await copyQualifiedIncomingSnapshot(index, path.join(scratch, 'carrier.zip')); }
+    catch (error) { await rm(scratch, { recursive: true, force: true }); throw error; }
+    // Concurrent document opens and disposal must not orphan a copied carrier.
+    const prior = this.sources.get(key);
+    if (prior || this.disposed) {
+      await rm(scratch, { recursive: true, force: true });
+      if (prior && !this.disposed) return prior;
+      throw new Error('tiinex.material.source-unavailable');
+    }
     const availableTargets = new Set<string>();
     for (const file of index.carrierFiles) if (!file.directory) availableTargets.add(materialTargetKey(MATERIAL_CARRIER_SCOPE, file.path));
     for (const workspace of index.workspaces) {
       for (const file of workspace.files) if (!file.directory) availableTargets.add(materialTargetKey(workspace.workspaceId, file.path));
     }
-    const source = { key, index, outer, availableTargets };
+    const source = { key, index, outer, scratch, availableTargets };
     this.sources.set(key, source);
     return source;
   }
@@ -1344,8 +1352,9 @@ export class TiinexOperatorTrees implements vscode.Disposable {
     const resolved = path.resolve(packagePath);
     const info = await stat(resolved);
     if (!info.isFile()) throw new Error('tiinex.transport.package-not-file');
-    const bytes = await readFile(resolved);
-    const sha256 = createHash('sha256').update(bytes).digest('hex');
+    const sha256 = await sha256File(resolved);
+    const afterHash = await stat(resolved);
+    if (afterHash.size !== info.size || afterHash.mtimeMs !== info.mtimeMs || afterHash.ctimeMs !== info.ctimeMs) throw new Error('tiinex.transport.source-changed');
     const prepared = await preparePackageRuntimeWithRecovery(resolved, this.extensionPath, nodeExecutable());
     const runtime = prepared.runtime;
     try {
@@ -3964,12 +3973,12 @@ Tiinex will open a dedicated temporary multi-root workspace in a new VS Code win
     // Carried Incoming bytes are immutable source context. Authoring gets an
     // extension-owned staging copy and all later preview/write/package work for
     // this Outgoing session stays bound to that exact staged root.
-    const archive = await readExactZipEntryFromFile(workspace.packagePath, workspace.archivePath);
-    const fingerprint = createHash('sha256').update(archive).digest('hex').slice(0, 24);
-    const root = path.join(os.tmpdir(), `tiinex-vscode-outgoing-${workspace.workspaceId.replace(/[^a-z0-9._-]+/gi, '-')}-${fingerprint}`);
-    await rm(root, { recursive: true, force: true });
-    await mkdir(root, { recursive: true });
-    await extractZipBuffer(archive, root);
+    const root = await withZipFile(workspace.packagePath, outer => withZipEntryFile(outer, workspace.archivePath, async (archive, identity) => {
+      const fingerprint = identity.sha256.slice(0, 24);
+      const target = await mkdtemp(path.join(os.tmpdir(), `tiinex-vscode-outgoing-${workspace.workspaceId.replace(/[^a-z0-9._-]+/gi, '-')}-${fingerprint}-`));
+      try { await extractZipFile(archive, target); return target; }
+      catch (error) { await rm(target, { recursive: true, force: true }); throw error; }
+    }));
     workspace.stagedRoot = root;
     workspace.payloadIncluded = true;
     workspace.checkoutRepository = undefined;

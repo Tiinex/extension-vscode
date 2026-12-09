@@ -2,7 +2,7 @@ import { qualifyInstalledCore } from '../host/corePackageBinding';
 import os from 'node:os';
 import path from 'node:path';
 import { mkdir, mkdtemp, rm, writeFile, access, readFile, realpath } from 'node:fs/promises';
-import { extractZipBuffer, readExactZipEntryFromBuffer, sha256Hex } from '../host/zip';
+import { withZipSnapshot, withZipFile, withZipEntryFile, extractZipFile } from '../host/zip';
 import { nodeProcessEnvironment, ProcessRunner, runChecked, runProcess } from '../host/process';
 import { preferredNodeExecutable } from '../host/nodeExecutable';
 import { LandingPlan, OrientResult } from './types';
@@ -146,16 +146,18 @@ export async function preparePackageRuntime(
   const descriptorPath = String(bootstrapInspection?.descriptorPath || '').trim();
   const payloadPath = String(bootstrapInspection?.payloadPath || '').trim();
   if (String(bootstrapInspection?.status || '').toLowerCase() !== 'valid' || !descriptorPath || !payloadPath) throw new Error('tiinex.bootstrap.qualified-coordinates-required');
-  const carrier = await readFile(packagePath);
-  const trace = (await readExactZipEntryFromBuffer(carrier, descriptorPath)).toString('utf8');
-  const payloadDescriptor = parseBootstrapPayloadDescriptor(trace);
-  if (payloadDescriptor.packagePath !== payloadPath) throw new Error(`tiinex.bootstrap.payload-path-mismatch:${payloadDescriptor.packagePath}:${payloadPath}`);
-  const payload = await readExactZipEntryFromBuffer(carrier, payloadPath);
-  if (payload.byteLength !== payloadDescriptor.bytes) throw new Error(`tiinex.bootstrap.byte-size-mismatch:${payload.byteLength}:${payloadDescriptor.bytes}`);
-  if (sha256Hex(payload) !== payloadDescriptor.sha256) throw new Error('tiinex.bootstrap.sha256-mismatch');
   const root = await mkdtemp(path.join(os.tmpdir(), 'tiinex-vscode-bootstrap-'));
   try {
-    await extractZipBuffer(payload, root);
+    await withZipSnapshot(packagePath, snapshot => withZipFile(snapshot, async carrier => {
+      const trace = (await carrier.read(descriptorPath)).toString('utf8');
+      const payloadDescriptor = parseBootstrapPayloadDescriptor(trace);
+      if (payloadDescriptor.packagePath !== payloadPath) throw new Error(`tiinex.bootstrap.payload-path-mismatch:${payloadDescriptor.packagePath}:${payloadPath}`);
+      await withZipEntryFile(carrier, payloadPath, async (filename, identity) => {
+        if (identity.bytes !== payloadDescriptor.bytes) throw new Error(`tiinex.bootstrap.byte-size-mismatch:${identity.bytes}:${payloadDescriptor.bytes}`);
+        if (identity.sha256 !== payloadDescriptor.sha256) throw new Error('tiinex.bootstrap.sha256-mismatch');
+        await extractZipFile(filename, root);
+      });
+    }));
 
     // Core's bootstrap contract defines one manifest root, `tiinex.bootstrap/`.
     // The manifest entrypoint is relative to that root, not to the ZIP extraction

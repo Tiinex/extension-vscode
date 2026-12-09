@@ -19,14 +19,14 @@ import {
   stashWorkingTree,
   switchToExistingLocalBranch
 } from './host/git';
-import { extractZipBuffer, inspectZipBuffer, readExactZipEntryFromFile, sha256Hex } from './host/zip';
+import { extractZipFile, withZipFile } from './host/zip';
 import { groundPackageForReview, prepareBundledRuntime, preparePackageRuntimeWithRecovery, projectWorkspaceLanding } from './tiinex/bootstrap';
 import { LandingPlan, LandingWorkspace, OrientResult } from './tiinex/types';
 import { implicitQualifiedRoute, qualifiedRoutes, QualifiedRouteReceipt, receivedHandoffContext, ReceivedHandoffContext, withWorkspaceRoots } from './core/receivedHandoff';
 import { addRepositoryToCurrentWorkspace, repositoryRoots, setRepositoryInput } from './vscode/gitApi';
 import { landingStagePolicy } from './vscode/landingStagePolicy';
 
-interface PreparedWorkspace { plan: LandingWorkspace; archive: Buffer; incomingFiles: string[]; ignoredFiles: string[]; trackedFiles: string[] }
+interface PreparedWorkspace { plan: LandingWorkspace; archive: string; incomingFiles: string[]; ignoredFiles: string[]; trackedFiles: string[] }
 export interface LandingResult { received: ReceivedHandoffContext | null; workspaceRoots: Record<string, string>; affectedWorkspaceIds: string[] }
 type DirtyAction = 'stash' | 'commit' | 'discard' | 'skip';
 
@@ -239,12 +239,14 @@ function readySignature(plan: LandingPlan): string {
   return JSON.stringify(plan.affected.map((item) => ({ workspaceId: item.workspaceId, archivePackagePath: item.archivePackagePath, sha256: item.archiveSha256, repositoryId: item.repository?.id, root: item.repository?.root })).sort((a, b) => a.workspaceId.localeCompare(b.workspaceId)));
 }
 
-async function prepareWorkspace(packagePath: string, workspace: LandingWorkspace): Promise<PreparedWorkspace> {
+async function prepareWorkspace(packagePath: string, workspace: LandingWorkspace, scratch: string): Promise<PreparedWorkspace> {
   if (!workspace.repository?.root) throw new Error(`tiinex.landing.repository-missing:${workspace.workspaceId}`);
-  const archive = await readExactZipEntryFromFile(packagePath, workspace.archivePackagePath);
-  if (archive.byteLength !== workspace.archiveBytes) throw new Error(`tiinex.landing.archive-byte-size-mismatch:${workspace.workspaceId}`);
-  if (sha256Hex(archive) !== String(workspace.archiveSha256 || '').toLowerCase()) throw new Error(`tiinex.landing.archive-sha256-mismatch:${workspace.workspaceId}`);
-  const entries = await inspectZipBuffer(archive);
+  const folder = await mkdtemp(path.join(scratch, 'workspace-'));
+  const archive = path.join(folder, 'workspace.zip');
+  const identity = await withZipFile(packagePath, outer => outer.write(workspace.archivePackagePath, archive));
+  if (identity.bytes !== workspace.archiveBytes) throw new Error(`tiinex.landing.archive-byte-size-mismatch:${workspace.workspaceId}`);
+  if (identity.sha256 !== String(workspace.archiveSha256 || '').toLowerCase()) throw new Error(`tiinex.landing.archive-sha256-mismatch:${workspace.workspaceId}`);
+  const entries = await withZipFile(archive, async zip => zip.entries);
   const incomingFiles = entries.filter((entry) => !entry.directory).map((entry) => safeRelativePath(entry.path));
   if (incomingFiles.some((item) => item === '.git' || item.startsWith('.git/'))) throw new Error(`tiinex.landing.incoming-git-path:${workspace.workspaceId}`);
   const trackedFiles = (await listTrackedFiles(workspace.repository.root)).map(safeRelativePath);
@@ -267,7 +269,7 @@ async function applyWorkspaceSnapshot(prepared: PreparedWorkspace): Promise<void
   if (collisions.length) throw new Error(`tiinex.landing.ignored-collision-before-write:${prepared.plan.workspaceId}:${collisions.join(',')}`);
   const temp = await mkdtemp(path.join(os.tmpdir(), `tiinex-vscode-${prepared.plan.workspaceId}-`));
   try {
-    await extractZipBuffer(prepared.archive, temp);
+    await extractZipFile(prepared.archive, temp);
     // A clean Git worktree has no non-ignored untracked paths. Removing all tracked files therefore
     // leaves only .git plus ignored local material before the qualified full-source snapshot is overlaid.
     for (const tracked of prepared.trackedFiles) await rm(safeTarget(root, tracked), { recursive: true, force: true });
@@ -339,7 +341,9 @@ export async function landHandoffPackage(packagePath: string, extensionPath: str
   const ingress = await preparePackageRuntimeWithRecovery(packagePath, extensionPath, nodeExecutable());
   const ingressRuntime = ingress.runtime;
   let sharedRuntime: Awaited<ReturnType<typeof prepareBundledRuntime>> | null = null;
+  let landingScratch: string | undefined;
   try {
+    landingScratch = await mkdtemp(path.join(os.tmpdir(), 'tiinex-landing-'));
     const orientation = ingress.orientation;
     const operatorParty = await resolveOperatorParty(extensionPath);
     const preferredRoutes = routesPreferredForPartyScope(qualifiedRoutes(orientation), operatorParty.recipientLabels);
@@ -384,7 +388,10 @@ export async function landHandoffPackage(packagePath: string, extensionPath: str
     const initialPlan = await projectWorkspaceLanding(sharedRuntime, packagePath, facts, selections, selectedWorkspaceIds);
     if (initialPlan.status !== 'ready' || initialPlan.affected.length !== selectedWorkspaceIds.length) throw new Error(`tiinex.landing.plan-blocked:\n${findingsText(initialPlan)}`);
     const initialPrepared: PreparedWorkspace[] = [];
-    for (const workspace of initialPlan.affected) initialPrepared.push(await prepareWorkspace(packagePath, workspace));
+    for (const workspace of initialPlan.affected) initialPrepared.push(await prepareWorkspace(packagePath, workspace, landingScratch));
+    // Initial preparation is only a pre-confirmation verification. Do not retain
+    // a duplicate disk copy through the later independently requalified plan.
+    for (const prepared of initialPrepared) await rm(path.dirname(prepared.archive), { recursive: true, force: true });
     const mapping = initialPlan.affected.map((item) => `${item.workspaceId} → ${item.repository?.root || '(unresolved)'}`).join('\n');
     const confirmed = await vscode.window.showWarningMessage(`${initialPlan.confirmation.statement}\n\n${mapping}\n\n${policySummary()}`, { modal: true }, 'Receive Qualified Workspaces');
     if (confirmed !== 'Receive Qualified Workspaces') return null;
@@ -393,7 +400,7 @@ export async function landHandoffPackage(packagePath: string, extensionPath: str
     const finalPlan = await projectWorkspaceLanding(sharedRuntime, packagePath, facts, selections, selectedWorkspaceIds);
     if (finalPlan.status !== 'ready' || readySignature(finalPlan) !== readySignature(initialPlan)) throw new Error('tiinex.landing.plan-changed-after-confirmation');
     const finalPrepared: PreparedWorkspace[] = [];
-    for (const workspace of finalPlan.affected) finalPrepared.push(await prepareWorkspace(packagePath, workspace));
+    for (const workspace of finalPlan.affected) finalPrepared.push(await prepareWorkspace(packagePath, workspace, landingScratch));
     for (const prepared of finalPrepared) await applyWorkspaceSnapshot(prepared);
 
     const git = await postLandingGit(finalPlan, finalPrepared);
@@ -406,7 +413,8 @@ export async function landHandoffPackage(packagePath: string, extensionPath: str
     await vscode.window.showInformationMessage(`Tiinex received ${finalPrepared.length} Workspace${finalPrepared.length === 1 ? '' : 's'}; staged ${git.staged}; post-stage policy ${postStagePolicy()}; opened ${opened.opened} Handoff artifact${opened.opened === 1 ? '' : 's'}.`);
     return { received: qualifiedReceived, workspaceRoots, affectedWorkspaceIds: finalPlan.affected.map((item) => item.workspaceId).sort() };
   } finally {
-    await sharedRuntime?.dispose();
-    await ingressRuntime.dispose();
+    try { await sharedRuntime?.dispose(); } finally {
+      try { await ingressRuntime.dispose(); } finally { if (landingScratch) await rm(landingScratch, { recursive: true, force: true }); }
+    }
   }
 }

@@ -1,5 +1,5 @@
-import { createReadStream } from 'node:fs';
-import { readFile, stat } from 'node:fs/promises';
+import { createReadStream, constants } from 'node:fs';
+import { copyFile, readFile, rm, stat } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 
@@ -55,6 +55,19 @@ export async function readQualifiedIncomingBytes(input: IncomingQualifiedSource)
     throw new Error('tiinex.incoming-apply.source-changed:' + incomingSourceUnavailableMessage('changed'));
   }
   return data;
+}
+
+/** Copy exact indexed bytes into a private operation-owned file. As before,
+ * mutation requires independent requalification of the original source. */
+export async function copyQualifiedIncomingSnapshot(input: IncomingQualifiedSource, destination: string): Promise<string> {
+  await copyFile(path.resolve(input.packagePath), destination, constants.COPYFILE_EXCL);
+  try {
+    const info = await stat(destination);
+    if (info.size !== input.bytes || !/^[a-f0-9]{64}$/i.test(input.sourceSha256 || '') || await sha256File(destination) !== input.sourceSha256!.toLowerCase()) {
+      throw new Error('tiinex.incoming-apply.source-changed:' + incomingSourceUnavailableMessage('changed'));
+    }
+    return destination;
+  } catch (error) { await rm(destination, { force: true }); throw error; }
 }
 
 export function incomingSourceUnavailableMessage(status: 'missing' | 'changed'): string {

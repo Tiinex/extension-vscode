@@ -1,9 +1,8 @@
 import path from 'node:path';
-import { createHash } from 'node:crypto';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { makeIndexedArtifact, IndexedArtifact, normalizePath } from './core/artifactTree';
 import { comparePackageRecency } from './core/outgoingUx';
-import { inspectZipBuffer, readExactZipEntryFromBuffer, readZipEntriesFromBuffer } from './host/zip';
+import { withZipFile, withZipEntryFile, withZipSnapshot, readExactZipEntryFromFile } from './host/zip';
 
 export interface IndexedWorkspaceFile { path: string; bytes: number; directory: boolean; mtimeMs: number }
 
@@ -41,8 +40,8 @@ export async function indexCarrierPackage(packagePath: string): Promise<IndexedC
   const resolved = path.resolve(packagePath);
   const info = await stat(resolved);
   if (!info.isFile()) throw new Error('tiinex.discovery.package-not-file');
-  const outer = await readFile(resolved);
-  const outerEntries = await inspectZipBuffer(outer);
+  return withZipSnapshot(resolved, async (snapshot, digest) => withZipFile(snapshot, async outer => {
+  const outerEntries = outer.entries;
   const carrierFiles: IndexedWorkspaceFile[] = outerEntries.map((entry) => ({
     path: normalizePath(entry.path),
     bytes: entry.bytes,
@@ -53,13 +52,13 @@ export async function indexCarrierPackage(packagePath: string): Promise<IndexedC
   const descriptorEntries = outerEntries.filter((entry) => !entry.directory && /\.workspace\.md$/i.test(entry.path));
   const workspaces: IndexedCarrierWorkspace[] = [];
 
-  for (const entry of await readZipEntriesFromBuffer(outer, (item) => /\.md$/i.test(item.path) && !/\.workspace\.md$/i.test(item.path))) {
-    const artifact = makeIndexedArtifact({ path: entry.path, carrierPath: entry.path, markdown: entry.data.toString('utf8'), mtimeMs: entry.mtimeMs });
+  for (const entry of outerEntries.filter(item => !item.directory && /\.md$/i.test(item.path) && !/\.workspace\.md$/i.test(item.path))) {
+    const artifact = makeIndexedArtifact({ path: entry.path, carrierPath: entry.path, markdown: (await outer.read(entry.path)).toString('utf8'), mtimeMs: entry.mtimeMs });
     if (artifact) carrierArtifacts.push(artifact);
   }
 
   for (const descriptorEntry of descriptorEntries) {
-    const descriptorMarkdown = (await readExactZipEntryFromBuffer(outer, descriptorEntry.path)).toString('utf8');
+    const descriptorMarkdown = (await outer.read(descriptorEntry.path)).toString('utf8');
     const descriptorArtifact = makeIndexedArtifact({ path: descriptorEntry.path, carrierPath: descriptorEntry.path, markdown: descriptorMarkdown, mtimeMs: descriptorEntry.mtimeMs });
     if (descriptorArtifact) carrierArtifacts.push(descriptorArtifact);
     const prefix = descriptorEntry.path.replace(/\.workspace\.md$/i, '');
@@ -72,12 +71,13 @@ export async function indexCarrierPackage(packagePath: string): Promise<IndexedC
     const artifacts: IndexedArtifact[] = [];
     let files: IndexedWorkspaceFile[] = [];
     if (archiveMatch.length === 1) {
-      const nested = await readExactZipEntryFromBuffer(outer, archivePath);
-      files = await inspectZipBuffer(nested);
-      for (const entry of await readZipEntriesFromBuffer(nested, (item) => /\.md$/i.test(item.path))) {
-        const artifact = makeIndexedArtifact({ workspaceId, path: entry.path, carrierPath: `${archivePath}::${entry.path}`, markdown: entry.data.toString('utf8'), mtimeMs: entry.mtimeMs });
-        if (artifact) artifacts.push(artifact);
-      }
+      await withZipEntryFile(outer, archivePath, filename => withZipFile(filename, async nested => {
+        files = [...nested.entries];
+        for (const entry of nested.entries.filter(item => !item.directory && /\.md$/i.test(item.path))) {
+          const artifact = makeIndexedArtifact({ workspaceId, path: entry.path, carrierPath: `${archivePath}::${entry.path}`, markdown: (await nested.read(entry.path)).toString('utf8'), mtimeMs: entry.mtimeMs });
+          if (artifact) artifacts.push(artifact);
+        }
+      }));
     }
     workspaces.push({ workspaceId, label, descriptorPath: descriptorEntry.path, archivePath: archiveMatch.length === 1 ? archivePath : '', repository, ref, descriptorMarkdown, artifacts, files });
   }
@@ -85,16 +85,16 @@ export async function indexCarrierPackage(packagePath: string): Promise<IndexedC
   workspaces.sort((a, b) => a.workspaceId.localeCompare(b.workspaceId, undefined, { sensitivity: 'base' }));
   carrierArtifacts.sort((a, b) => a.path.localeCompare(b.path));
   const after = await stat(resolved);
-  if (!after.isFile() || after.size !== info.size || after.mtimeMs !== info.mtimeMs || outer.length !== info.size) {
+  if (!after.isFile() || after.size !== info.size || after.mtimeMs !== info.mtimeMs || after.ctimeMs !== info.ctimeMs) {
     throw new Error('tiinex.discovery.source-changed');
   }
-  return { packagePath: resolved, filename: path.basename(resolved), mtimeMs: after.mtimeMs, bytes: after.size, sourceSha256: createHash('sha256').update(outer).digest('hex'), carrierFiles, carrierArtifacts, workspaces };
+  return { packagePath: resolved, filename: path.basename(resolved), mtimeMs: after.mtimeMs, bytes: after.size, sourceSha256: digest, carrierFiles, carrierArtifacts, workspaces };
+  }));
 }
 
 export async function readCarrierWorkspaceFile(packagePath: string, archivePath: string, filePath: string): Promise<Buffer> {
-  const outer = await readFile(path.resolve(packagePath));
-  const nested = await readExactZipEntryFromBuffer(outer, normalizePath(archivePath));
-  return readExactZipEntryFromBuffer(nested, normalizePath(filePath));
+  return withZipSnapshot(path.resolve(packagePath), snapshot => withZipFile(snapshot, outer =>
+    withZipEntryFile(outer, normalizePath(archivePath), filename => readExactZipEntryFromFile(filename, normalizePath(filePath)))));
 }
 
 export async function indexLocalWorkspace(root: string, workspaceId: string): Promise<IndexedLocalWorkspace> {

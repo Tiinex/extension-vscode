@@ -13,7 +13,7 @@ const compiled = ts.transpileModule(source, {fileName:'incomingSource.ts',compil
 const virtual = new Module(path.join(dir, 'incomingSource.types-regression.cjs'), module);
 virtual.filename = path.join(dir, 'incomingSource.types-regression.cjs');virtual.paths = module.paths;
 virtual._compile(compiled, virtual.filename);
-const {incomingSourceStatus, incomingSourceUnavailableMessage, readQualifiedIncomingBytes} = virtual.exports;
+const {incomingSourceStatus, incomingSourceUnavailableMessage, readQualifiedIncomingBytes, copyQualifiedIncomingSnapshot} = virtual.exports;
 (async () => {
   const root = await fsp.mkdtemp(path.join(os.tmpdir(),'tiinex-incoming-sha-'));
   const filename = path.join(root,'incoming.handoff-package.zip');
@@ -32,7 +32,11 @@ const {incomingSourceStatus, incomingSourceUnavailableMessage, readQualifiedInco
     assert.equal(await incomingSourceStatus(record,{verifyBytes:true}),'current');
     const exactSnapshot=await readQualifiedIncomingBytes(record);
     assert.deepEqual(exactSnapshot,original);
+    const snapshotFile = await copyQualifiedIncomingSnapshot(record, path.join(root,'snapshot.zip'));
     await fsp.writeFile(filename,changed);
+    assert.deepEqual(await fsp.readFile(snapshotFile),original);
+    await assert.rejects(copyQualifiedIncomingSnapshot(record, path.join(root,'stale.zip')),/source-changed/);
+    await assert.rejects(fsp.stat(path.join(root,'stale.zip')),/ENOENT/);
     assert.deepEqual(exactSnapshot,original,'operation-local bytes cannot follow a replaced path');
     await assert.rejects(readQualifiedIncomingBytes(record),/source-changed/);
     assert.equal(await incomingSourceStatus(record,{verifyBytes:true}),'changed','same size but changed bytes must block Replace');
@@ -47,7 +51,7 @@ const {incomingSourceStatus, incomingSourceUnavailableMessage, readQualifiedInco
     assert.match(incomingSourceUnavailableMessage('changed'),/carrier bytes differ/);
     const apply = fs.readFileSync(path.join(__dirname,'../src/incomingApply.ts'),'utf8');
     assert.match(apply,/assertMutationPreconditions\(plans\);[\s\S]*?incomingSourceStatus\(index, \{ verifyBytes: true \}\)[\s\S]*?executePlan\(plan, scratch\)/,'Replace/Merge must SHA-verify the source after confirmation before any local source mutation');
-    assert.match(apply,/carrierBytes \?\?= await readQualifiedIncomingBytes\(index\)/);
+    assert.match(apply,/carrierSnapshot \?\?= await copyQualifiedIncomingSnapshot\(index,/);
     const tree = fs.readFileSync(path.join(__dirname,'../src/operatorTrees.ts'),'utf8');
     assert.match(tree,/private async guardIncomingSource[\s\S]*?incomingSourceStatus\(state\.index, \{ verifyBytes: true \}\)/);
     console.log('PASS Incoming SHA exact bytes, timestamp-only drift, modified bytes, missing bytes, and pre-mutation check');

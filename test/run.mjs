@@ -964,7 +964,7 @@ await test('artifact navigation integration is source-backed instead of ephemera
   const root = path.resolve(HERE, '..');
   const tree = await fs.readFile(path.join(root, 'src', 'operatorTrees.ts'), 'utf8');
   assert.match(tree, /const MATERIAL_SCHEME = 'tiinex-material'/);
-  assert.match(tree, /readExactZipEntryFromBuffer\(source\.outer/);
+  assert.match(tree, /readExactZipEntryFromFile\(source\.outer/);
   assert.match(tree, /availableTargets/);
   assert.match(tree, /vscode\.Uri\.file\(absolute\)/);
   assert.match(tree, /registerDocumentLinkProvider\(\{ scheme: 'file', language: 'markdown' \}/);
@@ -5034,4 +5034,9 @@ await test('Move/Rebase Explorer and Attach to Form expose one qualified Core pl
   assert.deepEqual(media.filter((name) => name.endsWith('.gif')), [], 'No large GIFs retained in VS Code .topics presentation');
   const bytes = (await Promise.all(media.filter(name => name.endsWith('.png')).map(async name => (await fs.stat(path.join(gallery,name))).size))).reduce((a,b) => a+b,0);
   assert.ok(bytes < 1024 * 1024, 'Croppped README still images should total less than 1 MiB');
+});
+
+await test('large disk-backed carrier members and aggregate extraction have no historical fixed host ceiling', async () => {
+  const { execFileSync } = await import('node:child_process');
+  execFileSync(process.execPath, ['--max-old-space-size=96', path.join(HERE, 'large-carrier-streaming.regression.cjs')], { stdio: 'inherit' });
 });
