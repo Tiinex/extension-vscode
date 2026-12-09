@@ -2,7 +2,7 @@
   "name": "tiinex-vscode",
   "displayName": "Tiinex",
   "description": "Keep project work and AI-assisted sessions connected with portable Workspaces, reviewable Handoffs and explicit Git workflows.",
-  "version": "0.1.15",
+  "version": "0.1.16",
   "publisher": "tiinex",
   "license": "Apache-2.0",
   "engines": {
