@@ -4,6 +4,8 @@ All notable user-visible changes to Tiinex for VS Code are documented here.
 
 ## Unreleased
 
+## 0.1.17
+
 ### Fixed
 
 - Preserve strict TypeScript narrowing for the qualified archive path when staging carried Incoming workspaces for Outgoing authoring.
