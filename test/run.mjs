@@ -5040,3 +5040,8 @@ await test('large disk-backed carrier members and aggregate extraction have no h
   const { execFileSync } = await import('node:child_process');
   execFileSync(process.execPath, ['--max-old-space-size=96', path.join(HERE, 'large-carrier-streaming.regression.cjs')], { stdio: 'inherit' });
 });
+
+await test('Outgoing carried workspace staging preserves optional-path narrowing across ZIP callbacks', async () => {
+  const { execFileSync } = await import('node:child_process');
+  execFileSync(process.execPath, [path.join(HERE, 'outgoing-archive-path-typecheck.regression.cjs')], { stdio: 'inherit' });
+});

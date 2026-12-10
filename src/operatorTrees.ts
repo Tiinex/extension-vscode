@@ -3968,12 +3968,13 @@ Tiinex will open a dedicated temporary multi-root workspace in a new VS Code win
       if (!workspace.root) throw new Error(`tiinex.authoring.workspace-root-required:${workspace.workspaceId}`);
       return root;
     }
-    if (!workspace.packagePath || !workspace.archivePath) throw new Error(`tiinex.authoring.incoming-workspace-source-required:${workspace.workspaceId}`);
+    const { packagePath, archivePath } = workspace;
+    if (!packagePath || !archivePath) throw new Error(`tiinex.authoring.incoming-workspace-source-required:${workspace.workspaceId}`);
 
     // Carried Incoming bytes are immutable source context. Authoring gets an
     // extension-owned staging copy and all later preview/write/package work for
     // this Outgoing session stays bound to that exact staged root.
-    const root = await withZipFile(workspace.packagePath, outer => withZipEntryFile(outer, workspace.archivePath, async (archive, identity) => {
+    const root = await withZipFile(packagePath, outer => withZipEntryFile(outer, archivePath, async (archive, identity) => {
       const fingerprint = identity.sha256.slice(0, 24);
       const target = await mkdtemp(path.join(os.tmpdir(), `tiinex-vscode-outgoing-${workspace.workspaceId.replace(/[^a-z0-9._-]+/gi, '-')}-${fingerprint}-`));
       try { await extractZipFile(archive, target); return target; }
