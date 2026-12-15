@@ -4,6 +4,14 @@ All notable user-visible changes to Tiinex for VS Code are documented here.
 
 ## Unreleased
 
+## 0.1.19
+
+### Maintenance
+
+- Update @tiinex/core to 0.68.0 (previously 0.66.0).
+- Update @tiinex/interop-openai to 0.29.0 (previously 0.26.0).
+- Update @tiinex/native to 0.7.0 (previously 0.5.0).
+
 ## 0.1.18
 
 ### Maintenance
