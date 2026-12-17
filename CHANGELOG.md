@@ -4,6 +4,12 @@ All notable user-visible changes to Tiinex for VS Code are documented here.
 
 ## Unreleased
 
+## 0.1.22
+
+### Maintenance
+
+- Prepare a new Marketplace build from reviewed source 0ec398525076; dependency pins unchanged.
+
 ## 0.1.21
 
 ### User-facing changes since 0.1.19
