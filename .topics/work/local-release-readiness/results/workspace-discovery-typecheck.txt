@@ -1,0 +1,2 @@
+Strict TypeScript 5.8.3, targeted pure host/bridge modules, exit 0
+92 modules; 0 syntax diagnostics

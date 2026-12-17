@@ -1,0 +1,388 @@
+{
+  "schema": "tiinex.portable.operation.result.v1",
+  "operation": "manufacture-handoff-package",
+  "resultSchema": "tiinex.portable.handoff-manufacturing.v1",
+  "projection": "common-default",
+  "status": "blocked",
+  "verification": {
+    "preflight": "qualified",
+    "manufacturePath": "direct-qualified-model-to-package-v1",
+    "packageInspection": "invalid",
+    "roundtrip": "failed"
+  },
+  "closure": {
+    "status": "ready",
+    "requiredClosureReady": true,
+    "semanticHandoffStatus": "unknown",
+    "requiredCount": 0,
+    "referenceCount": 0,
+    "workspaces": [
+      {
+        "id": "111",
+        "materialization": "complete",
+        "qualification": "qualified",
+        "entryCount": 51,
+        "completenessState": "qualified"
+      },
+      {
+        "id": "site",
+        "materialization": "complete",
+        "qualification": "qualified",
+        "entryCount": 349,
+        "completenessState": "qualified"
+      },
+      {
+        "id": "app",
+        "materialization": "complete",
+        "qualification": "qualified",
+        "entryCount": 1092,
+        "completenessState": "qualified"
+      },
+      {
+        "id": "business",
+        "materialization": "complete",
+        "qualification": "qualified",
+        "entryCount": 236,
+        "completenessState": "qualified"
+      },
+      {
+        "id": "cli",
+        "materialization": "complete",
+        "qualification": "qualified",
+        "entryCount": 20,
+        "completenessState": "qualified"
+      },
+      {
+        "id": "core",
+        "materialization": "complete",
+        "qualification": "qualified",
+        "entryCount": 665,
+        "completenessState": "qualified"
+      },
+      {
+        "id": "docs",
+        "materialization": "complete",
+        "qualification": "qualified",
+        "entryCount": 178,
+        "completenessState": "qualified"
+      },
+      {
+        "id": "extension-chrome",
+        "materialization": "complete",
+        "qualification": "qualified",
+        "entryCount": 17,
+        "completenessState": "qualified"
+      },
+      {
+        "id": "interop-native",
+        "materialization": "complete",
+        "qualification": "qualified",
+        "entryCount": 16,
+        "completenessState": "qualified"
+      },
+      {
+        "id": "interop-openai",
+        "materialization": "complete",
+        "qualification": "qualified",
+        "entryCount": 86,
+        "completenessState": "qualified"
+      },
+      {
+        "id": "native",
+        "materialization": "complete",
+        "qualification": "qualified",
+        "entryCount": 428,
+        "completenessState": "qualified"
+      },
+      {
+        "id": "provider-github",
+        "materialization": "complete",
+        "qualification": "qualified",
+        "entryCount": 56,
+        "completenessState": "qualified"
+      },
+      {
+        "id": "provider-native",
+        "materialization": "complete",
+        "qualification": "qualified",
+        "entryCount": 23,
+        "completenessState": "qualified"
+      },
+      {
+        "id": "runtime-native",
+        "materialization": "complete",
+        "qualification": "qualified",
+        "entryCount": 15,
+        "completenessState": "qualified"
+      },
+      {
+        "id": "verse-atlas",
+        "materialization": "complete",
+        "qualification": "qualified",
+        "entryCount": 15,
+        "completenessState": "qualified"
+      },
+      {
+        "id": "verse-native",
+        "materialization": "complete",
+        "qualification": "qualified",
+        "entryCount": 15,
+        "completenessState": "qualified"
+      },
+      {
+        "id": "verse-playthings",
+        "materialization": "complete",
+        "qualification": "qualified",
+        "entryCount": 132,
+        "completenessState": "qualified"
+      },
+      {
+        "id": "vscode",
+        "materialization": "complete",
+        "qualification": "qualified",
+        "entryCount": 226,
+        "completenessState": "qualified"
+      }
+    ]
+  },
+  "carrier": {
+    "status": "blocked",
+    "mode": "workspace",
+    "lineage": {
+      "prefix": "tiinex-site",
+      "mode": "continue",
+      "dimension": "002-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1",
+      "parentDimension": "002-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1",
+      "checkpointKind": "progression",
+      "authority": ""
+    },
+    "allocation": {
+      "state": "qualified",
+      "allocationMode": "parent-continuation",
+      "siblingIndex": 1,
+      "childDimension": "002-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1",
+      "provenance": {
+        "basis": "explicit-carrier-parent",
+        "parentPackagePath": "/mnt/data/tiinex-site-002-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1-anchor-to-sigma.handoff-package.zip",
+        "parentDimension": "002-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1-1",
+        "parentPackageSha256": "6f96db32627ae292abd09e8a198c85a21e5441e25807934b278a656d7c3f0983"
+      },
+      "boundary": "Explicit pointerless allocation is local to the exact parent and caller-selected Workspace scope; it is not a global reservation, semantic Handoff route, or proof of aggregate sibling coverage. Divergent bytes at the same output path remain blocked."
+    },
+    "route": {
+      "id": "",
+      "state": "",
+      "workspaceId": "",
+      "workspaceRelativePath": "",
+      "from": "",
+      "to": "",
+      "projectedFilename": ""
+    }
+  },
+  "transport": {
+    "primary": null,
+    "routing": null,
+    "routingText": "",
+    "sharedRouting": null,
+    "presentation": {
+      "copyableSurfaceRequired": false,
+      "exactContentRequired": false,
+      "fencedCodeBlockWhenSupported": "",
+      "markdownCapableHostRendering": "",
+      "wrapperAuthority": ""
+    },
+    "normalEmission": {
+      "allowed": [
+        "package-file",
+        "generic-start-transport-text"
+      ],
+      "forbidden": [
+        "route-specific-continue-from",
+        "recipient-label-from-material"
+      ],
+      "canonicalFilePayloadCount": 1,
+      "workspaceArtifactsAsLooseTransportFiles": false,
+      "semanticWorkSummaryProse": false,
+      "helperArtifacts": false,
+      "manuallyReconstructedRouting": false,
+      "duplicateNormalFileChoices": false
+    },
+    "delivery": {
+      "state": "not-materialized",
+      "qualificationState": "not-materialized",
+      "packagePath": "",
+      "runtimeLocalPath": "",
+      "runtimeLocalPathIsHumanDeliveryEvidence": false,
+      "exactPackageBytesQualified": false,
+      "preflight": "qualified",
+      "packageInspection": "invalid",
+      "physicalRoundtrip": "failed",
+      "canonicalFilePayloadCount": 1,
+      "allowedHumanEmission": [
+        "package-file",
+        "generic-start-transport-text"
+      ],
+      "forbiddenHumanEmission": [
+        "route-specific-continue-from",
+        "recipient-label-from-material"
+      ],
+      "hostSurface": {
+        "state": "not-proven",
+        "requirement": "host-native-human-visible-artifact",
+        "exactQualifiedBytesRequired": true,
+        "runtimeLocalPathIsDeliveryEvidence": false,
+        "claimDeliveredAllowed": false,
+        "nextAction": "Do not surface or claim delivery until the exact package bytes qualify for host surfacing."
+      },
+      "boundary": "Canonical manufacture qualifies exact package bytes for host surfacing; it does not prove human delivery. A runtime-local filesystem path is never delivery evidence. After qualification, the host must expose those exact bytes through its native human-visible file, attachment, or link mechanism before the caller may claim the Handoff Package was delivered. Manual ZIP construction or package-like labeling never qualifies either surfacing or delivery."
+    }
+  },
+  "receiverMaterialReview": {
+    "status": "needs-source-dependency-assessment",
+    "carriedWorkspaceIds": [
+      "111",
+      "site",
+      "app",
+      "business",
+      "cli",
+      "core",
+      "docs",
+      "extension-chrome",
+      "interop-native",
+      "interop-openai",
+      "native",
+      "provider-github",
+      "provider-native",
+      "runtime-native",
+      "verse-atlas",
+      "verse-native",
+      "verse-playthings",
+      "vscode"
+    ],
+    "predecessorCoverage": {
+      "state": "all-previous-workspace-ids-present",
+      "predecessorWorkspaceIds": [
+        "site",
+        "app",
+        "business",
+        "cli",
+        "core",
+        "docs",
+        "extension-chrome",
+        "interop-native",
+        "interop-openai",
+        "native",
+        "provider-github",
+        "provider-native",
+        "runtime-native",
+        "verse-atlas",
+        "verse-native",
+        "verse-playthings",
+        "vscode"
+      ],
+      "missingPredecessorWorkspaceIds": [],
+      "unchangedPredecessorWorkspaceIds": [
+        "site",
+        "app",
+        "business",
+        "cli",
+        "core",
+        "docs",
+        "extension-chrome",
+        "interop-native",
+        "interop-openai",
+        "native",
+        "provider-github",
+        "provider-native",
+        "runtime-native",
+        "verse-atlas",
+        "verse-native",
+        "verse-playthings",
+        "vscode"
+      ],
+      "revisedPredecessorWorkspaceIds": [],
+      "newWorkspaceIds": [
+        "111"
+      ],
+      "boundary": "This is a mechanical comparison of complete qualified Workspace snapshots by ID and archive SHA against the explicit carrier parent. Missing does not prove relevance; matching an ID does not prove semantic sufficiency, and an independent --new-root has no predecessor relation to compare. Review relevance before excluding a received Workspace."
+    },
+    "predecessorMemberReview": {
+      "state": "no-member-removals-observed",
+      "missingWorkspaceIds": [],
+      "memberRemovalWorkspaceIds": [],
+      "unreviewedRevisionWorkspaceIds": [],
+      "revisedWorkspaces": [],
+      "boundary": "Exact immediate-predecessor archive path and byte comparison only; deliberate deletion, retirement or replacement requires domain disposition, and a partial predecessor cannot establish an earlier complete recovery floor."
+    },
+    "workspaceContinuity": {
+      "state": "not-qualified-for-inspection",
+      "workspaces": [],
+      "boundary": "Read-only carried .topics trace lineage and the bound Workspace descriptor, independently per exact snapshot. Not a complete dependency, schema, publication, Reduction expansion, semantic currentness, Task closure or delivery proof. Recovery carriage remains possible with findings."
+    },
+    "trigger": "before-declaring-a-checkpoint-content-complete-or-delivering-for-independent-continuation",
+    "check": "Assess the actual source Workspaces and ordinary files needed for the intended recovery scope using only this ZIP as the receiver material. Compare with carried snapshots; include required qualified missing material or disclose the affected limit. Distinguish local lineage findings from unresolved external recovery. This is a local assessment, not an additional independent recipient test or operator decision. A verified intermediate recovery point does not end feasible delegated work; an unfinished scope may be checkpointed without claiming final readiness.",
+    "manufactureOptions": "For a pointerless Workspace carrier, use --package-parent-workspaces <id,...|all> to explicitly reuse complete qualified parent snapshots, or supply additional exact Workspace roots/targets via --workspace-roots. --package-parent establishes intended carrier lineage, not automatic source inclusion. Keep original snapshots immutable. Bounded parent representations cannot be promoted to complete snapshots.",
+    "boundary": "Preflight, package inspection and roundtrip establish the packaged representation, not completeness against undeclared external dependencies. Do not infer missing dependencies or copy all parent Workspaces indiscriminately; user-approved scope, confidentiality, ownership and actual work relevance govern inclusion."
+  },
+  "roundtripSummary": {
+    "schema": "",
+    "status": "failed",
+    "verification": {},
+    "runtimeStatus": ""
+  },
+  "toolingBootstrapInspection": {
+    "status": "unknown",
+    "delivery": "unknown",
+    "counts": {}
+  },
+  "operationBoundary": {
+    "operationClass": "local-handoff-package-manufacture",
+    "sourceMutation": false,
+    "remoteMutation": false,
+    "hostBehaviorAuthority": "none",
+    "physicalRoundtripVerification": "failed"
+  },
+  "findingSummary": {
+    "status": "invalid",
+    "counts": {
+      "error": 2,
+      "warning": 0,
+      "info": 0,
+      "total": 2
+    }
+  },
+  "actionableFindings": [
+    {
+      "severity": "error",
+      "code": "portable.handoff-package-v1.workspace.sibling-dimension-invalid",
+      "message": "Carried Workspace artifacts must occupy dense package-root sibling coordinates beginning at 001-3."
+    },
+    {
+      "severity": "error",
+      "code": "portable.handoff-package-v1.workspace.archive-coordinate-mismatch",
+      "message": "Workspace archive must share the exact package-local coordinate of its Workspace artifact."
+    },
+    {
+      "severity": "error",
+      "code": "portable.handoff-package-v1.workspace.sibling-dimension-invalid",
+      "message": "Carried Workspace artifacts must occupy dense package-root sibling coordinates beginning at 001-3."
+    },
+    {
+      "severity": "error",
+      "code": "portable.handoff-package-v1.workspace.archive-coordinate-mismatch",
+      "message": "Workspace archive must share the exact package-local coordinate of its Workspace artifact."
+    }
+  ],
+  "actionableFindingsOmitted": 0,
+  "detail": {
+    "fullReceipt": {
+      "command": "handoff",
+      "package": "/tmp/rework/fixture/111",
+      "workspace": "/tmp/rework/fixture/111",
+      "route": "",
+      "continue": "",
+      "flag": "--full"
+    }
+  },
+  "boundary": "Common default Handoff manufacture projection. Normal operator completion is one canonical Handoff package plus the exact adjacent routing content (and only the explicitly requested exact transport copy, if present); markdown-capable hosts must render that routing in a fenced code block. Canonical Workspace Evidence/Handoff artifacts remain inside the carrier and are not additional loose transport payloads. Full manufacturing evidence remains available behind --full."
+}

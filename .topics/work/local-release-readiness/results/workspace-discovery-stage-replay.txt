@@ -1,0 +1,40 @@
+{
+  "workspace": "core",
+  "paths": 43,
+  "requested": [
+    "https://github.com/Tiinex/business/blob/b9721ff160c2eb31979ecf7bdff3fc4dd3711217/.topics/initiatives/001-1-3-tiinex-tooling-project.trace.md"
+  ],
+  "verified": {
+    "state": "clean",
+    "count": 0,
+    "findings": []
+  },
+  "missing": {
+    "state": "blocked",
+    "count": 2
+  },
+  "wrong": {
+    "state": "blocked",
+    "count": 2
+  }
+}
+{
+  "workspace": "vscode",
+  "paths": 29,
+  "requested": [
+    "https://github.com/Tiinex/business/blob/b9721ff160c2eb31979ecf7bdff3fc4dd3711217/.topics/initiatives/001-1-3-tiinex-tooling-project.trace.md"
+  ],
+  "verified": {
+    "state": "clean",
+    "count": 0,
+    "findings": []
+  },
+  "missing": {
+    "state": "blocked",
+    "count": 1
+  },
+  "wrong": {
+    "state": "blocked",
+    "count": 1
+  }
+}

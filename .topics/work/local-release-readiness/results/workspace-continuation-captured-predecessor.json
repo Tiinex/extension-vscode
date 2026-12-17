@@ -1,0 +1,14 @@
+{
+  "operation": "orient",
+  "status": "ready",
+  "carrierLineage": {
+    "mode": "continue",
+    "prefix": "tiinex-core",
+    "dimension": "002-2-1-1-1-1",
+    "parentDimension": "002-2-1-1-1",
+    "checkpointKind": "progression",
+    "majorReason": ""
+  },
+  "qualifiedWorkspaceCount": 5,
+  "boundary": "Exact earlier carrier copied under synthetic capture attachment name; not the latest Chrome video carrier or a real captured reference."
+}

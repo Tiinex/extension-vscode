@@ -1,0 +1,19 @@
+const fs=require('node:fs/promises'),p=require('node:path'),assert=require('node:assert/strict'),Module=require('module');
+const base=__dirname, ext=p.join(base,'vscode'); const orig=Module._load;
+Module._load=function(name,...args){if(name==='vscode')return {workspace:{workspaceFolders:[],getConfiguration:()=>({get:(key,def)=>def??''})},window:{}};return orig.call(this,name,...args)};
+const {standaloneWorkspaceCandidate,discoverStandaloneWorkspaces,withStandaloneWorkspaceRoots}=require(p.join(ext,'dist/host/workspaceDiscovery.js'));
+const {packStandaloneWorkspaces}=require(p.join(ext,'dist/vscode/standaloneWorkspaceIntake.js'));
+const {sha256File,withZipFile}=require(p.join(ext,'dist/host/zip.js'));
+(async()=>{const f='/mnt/data/111.zip',before=await sha256File(f);const arch=await standaloneWorkspaceCandidate(f);const dir=await standaloneWorkspaceCandidate(p.join(base,'fixture','111'));
+const out=p.join(base,'probe-out');await fs.mkdir(out,{recursive:true});
+const list=await discoverStandaloneWorkspaces('/mnt/data');assert(list.some(x=>x.source===f));assert(!list.some(x=>x.name.endsWith('.handoff-package.zip')));console.log('discovery: actual ZIP candidate found; Handoff Packages excluded');
+let count; await withStandaloneWorkspaceRoots([arch],async s=>{count=s[0].archiveFiles.size;assert.equal(count,51);console.log('strict archive snapshot',count,'files')});
+const a=await packStandaloneWorkspaces(ext,[arch],out,console.log);assert.equal(a.workspaceIds.join(','),'111');assert.equal(await sha256File(f),before);console.log('archive pointerless pack and prepublication exact path/hash check passed',a.outputPath);
+const d=await packStandaloneWorkspaces(ext,[dir],out,console.log);assert.deepEqual(d.workspaceIds,['111']);console.log('directory pointerless pack passed',d.outputPath);
+await assert.rejects(packStandaloneWorkspaces(ext,[dir,arch],out),/workspace-id-ambiguous:111/);console.log('duplicate Workspace identity blocked');
+const other=await standaloneWorkspaceCandidate('/tmp/core-release-front/interop-openai');
+const mixed=await packStandaloneWorkspaces(ext,[arch,other],out,console.log);assert.deepEqual(mixed.workspaceIds.sort(),['111','interop-openai']);
+const {indexCarrierPackage,bindQualifiedCarrierWorkspaces}=require(p.join(ext,'dist/carrierIndex.js'));
+const {prepareHostCoreRuntime,orientPackage}=require(p.join(ext,'dist/tiinex/bootstrap.js'));
+const rt=await prepareHostCoreRuntime(ext,[]);try {const orientation=await orientPackage(rt,mixed.outputPath);const index=await bindQualifiedCarrierWorkspaces(await indexCarrierPackage(mixed.outputPath),orientation.workspaces);assert.deepEqual(index.workspaces.map(x=>x.workspaceId).sort(),['111','interop-openai']);console.log('mixed ZIP + directory pointerless Pack and Core-qualified host identity passed',mixed.outputPath);}finally{await rt.dispose();}
+})().catch(e=>{console.error(e);process.exitCode=1});

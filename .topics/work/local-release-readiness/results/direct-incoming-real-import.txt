@@ -1,0 +1,3 @@
+Real 111.zip: 51/51 file paths, sizes and hashes; existing target retry blocked.
+Source ZIP and unrelated repository exact bytes preserved.
+Actual prior carrier: exact Sigma To endpoint matches; Anchor From does not.

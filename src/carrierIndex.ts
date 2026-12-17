@@ -2,7 +2,8 @@ import path from 'node:path';
 import { readFile, readdir, stat } from 'node:fs/promises';
 import { makeIndexedArtifact, IndexedArtifact, normalizePath } from './core/artifactTree';
 import { comparePackageRecency } from './core/outgoingUx';
-import { withZipFile, withZipEntryFile, withZipSnapshot, readExactZipEntryFromFile } from './host/zip';
+import { carrierDownloadName, newestCarrierDownloads } from './core/carrierFilename';
+import { withZipFile, withZipEntryFile, withZipSnapshot, readExactZipEntryFromFile, sha256File } from './host/zip';
 
 export interface IndexedWorkspaceFile { path: string; bytes: number; directory: boolean; mtimeMs: number }
 
@@ -28,6 +29,7 @@ export interface IndexedCarrierPackage {
   carrierFiles: IndexedWorkspaceFile[];
   carrierArtifacts: IndexedArtifact[];
   workspaces: IndexedCarrierWorkspace[];
+  workspaceIdentityQualified?: boolean;
 }
 
 export interface IndexedLocalWorkspace {
@@ -92,6 +94,21 @@ export async function indexCarrierPackage(packagePath: string): Promise<IndexedC
   }));
 }
 
+/** Core's exact package bindings, not the human-facing filename slug, identify a Workspace. */
+export async function bindQualifiedCarrierWorkspaces(index: IndexedCarrierPackage, bindings: ReadonlyArray<{ workspaceId?: string; artifactPath?: string; archivePath?: string; qualification?: string; bindingState?: string }>): Promise<IndexedCarrierPackage> {
+  if (await sha256File(index.packagePath) !== index.sourceSha256) throw new Error('tiinex.discovery.source-changed');
+  const ids = new Set<string>();
+  if (bindings.length !== index.workspaces.length) throw new Error('tiinex.discovery.workspace-binding-cardinality');
+  const workspaces = index.workspaces.map(workspace => {
+    const matches = bindings.filter(binding => binding.artifactPath === workspace.descriptorPath && binding.archivePath === workspace.archivePath && binding.bindingState === 'verified');
+    const id = String(matches[0]?.workspaceId || '');
+    if (matches.length !== 1 || !id || ids.has(id)) throw new Error('tiinex.discovery.workspace-binding-unresolved');
+    ids.add(id);
+    return { ...workspace, workspaceId: id, artifacts: workspace.artifacts.map(artifact => ({ ...artifact, id: `${id}::${artifact.path}`, workspaceId: id })) };
+  });
+  return { ...index, workspaceIdentityQualified: true, workspaces: workspaces.sort((a,b) => a.workspaceId.localeCompare(b.workspaceId, undefined, { sensitivity: 'base' })) };
+}
+
 export async function readCarrierWorkspaceFile(packagePath: string, archivePath: string, filePath: string): Promise<Buffer> {
   return withZipSnapshot(path.resolve(packagePath), snapshot => withZipFile(snapshot, outer =>
     withZipEntryFile(outer, normalizePath(archivePath), filename => readExactZipEntryFromFile(filename, normalizePath(filePath)))));
@@ -151,12 +168,17 @@ export async function discoveryPackages(folder: string): Promise<Array<{ path: s
   const entries = await readdir(resolved, { withFileTypes: true });
   const out: Array<{ path: string; filename: string; mtimeMs: number; bytes: number }> = [];
   for (const entry of entries) {
-    if (!entry.isFile() || !entry.name.toLowerCase().endsWith('.handoff-package.zip')) continue;
+    if (!entry.isFile() || !carrierDownloadName(entry.name)) continue;
     const filePath = path.join(resolved, entry.name);
-    const info = await stat(filePath);
-    out.push({ path: filePath, filename: entry.name, mtimeMs: info.mtimeMs, bytes: info.size });
+    try {
+      const info = await stat(filePath);
+      if (info.isFile()) out.push({ path: filePath, filename: entry.name, mtimeMs: info.mtimeMs, bytes: info.size });
+    } catch (error) {
+      // A download can be renamed while the directory is being scanned.
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
   }
-  return out.sort(comparePackageRecency);
+  return newestCarrierDownloads(out).sort(comparePackageRecency);
 }
 
 function workspaceIdFromDescriptorPath(value: string): string {

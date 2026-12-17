@@ -20,22 +20,23 @@ export interface ZipEntryInfo { path: string; bytes: number; directory: boolean;
 export interface ZipTextEntry extends ZipEntryInfo { data: Buffer }
 interface CentralEntry extends ZipEntryInfo {
   compressedBytes: number; compression: number; crc32: number; flags: number;
-  localOffset: number; externalAttributes: number; rawName: string;
+  localOffset: number; externalAttributes: number; rawName: string; exactPaths?: boolean;
 }
 interface ByteSource { size: number; read(offset: number, bytes: number): Promise<Buffer> }
 export interface ZipReader {
   entries: readonly ZipEntryInfo[];
   read(entryName: string): Promise<Buffer>;
+  identity(entryName: string): Promise<{ bytes: number; sha256: string }>;
   write(entryName: string, destination: string): Promise<{ bytes: number; sha256: string }>;
   extract(outputDir: string): Promise<ZipEntryInfo[]>;
 }
 
-export async function withZipFile<T>(filename: string, work: (archive: ZipReader) => Promise<T>): Promise<T> {
+export async function withZipFile<T>(filename: string, work: (archive: ZipReader) => Promise<T>, options: { exactPaths?: boolean } = {}): Promise<T> {
   const handle = await open(filename, 'r');
   try {
     const info = await handle.stat();
     if (!info.isFile()) throw new Error('tiinex.zip.source-not-file');
-    return await work(await zipReader(fileSource(handle, info.size)));
+    return await work(await zipReader(fileSource(handle, info.size), options.exactPaths === true));
   } finally { await handle.close(); }
 }
 
@@ -113,8 +114,8 @@ function bufferSource(buffer: Buffer): ByteSource {
 }
 function entryInfo({ path: entryPath, bytes, directory, mtimeMs }: CentralEntry): ZipEntryInfo { return { path: entryPath, bytes, directory, mtimeMs }; }
 
-async function zipReader(source: ByteSource): Promise<ZipReader> {
-  const { entries, centralOffset } = await parseCentralDirectory(source);
+async function zipReader(source: ByteSource, exactPaths = false): Promise<ZipReader> {
+  const { entries, centralOffset } = await parseCentralDirectory(source, exactPaths);
   const byPath = new Map(entries.map(entry => [entry.path, entry]));
   const selected = (name: string): CentralEntry => {
     const expected = safeRelativePath(name);
@@ -155,6 +156,7 @@ async function zipReader(source: ByteSource): Promise<ZipReader> {
       const identity = await consumeEntry(source, entry, centralOffset, async chunk => { chunks.push(Buffer.from(chunk)); });
       return Buffer.concat(chunks, identity.bytes);
     },
+    async identity(name) { return consumeEntry(source, selected(name), centralOffset, async () => {}); },
     async write(name, destination) { return write(selected(name), destination); },
     async extract(outputDir) {
       // All callers extract to private, operation-local directories. Validate
@@ -176,7 +178,7 @@ async function zipReader(source: ByteSource): Promise<ZipReader> {
   };
 }
 
-async function parseCentralDirectory(source: ByteSource): Promise<{ entries: CentralEntry[]; centralOffset: number }> {
+async function parseCentralDirectory(source: ByteSource, exactPaths = false): Promise<{ entries: CentralEntry[]; centralOffset: number }> {
   const tailOffset = Math.max(0, source.size - 22 - 0xffff);
   const tail = await source.read(tailOffset, source.size - tailOffset);
   const end = findEocd(tail);
@@ -202,11 +204,14 @@ async function parseCentralDirectory(source: ByteSource): Promise<{ entries: Cen
     const externalAttributes = header.readUInt32LE(38), localOffset = header.readUInt32LE(42);
     if ([compressedBytes, bytes, localOffset].includes(0xffffffff)) throw new Error('tiinex.zip.zip64-unsupported');
     requireRange(centralEnd, cursor + 46, nameBytes + extraBytes + commentBytes);
-    const rawName = (await source.read(cursor + 46, nameBytes)).toString('utf8').replace(/\\/g, '/');
+    const nameData = await source.read(cursor + 46, nameBytes);
+    const originalName = exactPaths ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(nameData) : nameData.toString('utf8');
+    const rawName = originalName.replace(/\\/g, '/');
     if (!rawName) throw new Error('tiinex.zip.empty-entry-name');
     const directory = rawName.endsWith('/'), trimmed = rawName.replace(/\/+$/, '');
     if (!trimmed && directory) throw new Error('tiinex.zip.root-entry-unsupported');
     const entryPath = safeRelativePath(trimmed || rawName);
+    if (exactPaths && originalName !== entryPath + (directory ? '/' : '')) throw new Error(`tiinex.zip.path-not-exact:${originalName}`);
     if (process.platform === 'win32') {
       const parts = entryPath.split('/');
       for (let i=0;i<parts.length;i++) {
@@ -223,7 +228,7 @@ async function parseCentralDirectory(source: ByteSource): Promise<{ entries: Cen
     if ((flags & 1) !== 0) throw new Error(`tiinex.zip.encryption-unsupported:${entryPath}`);
     if (![0, 8].includes(compression)) throw new Error(`tiinex.zip.compression-unsupported:${entryPath}:${compression}`);
     requireRange(centralOffset, localOffset, 30);
-    entries.push({ path: entryPath, bytes, directory, mtimeMs, compressedBytes, compression, crc32, flags, localOffset, externalAttributes, rawName });
+    entries.push({ path: entryPath, bytes, directory, mtimeMs, compressedBytes, compression, crc32, flags, localOffset, externalAttributes, rawName, exactPaths });
     cursor += 46 + nameBytes + extraBytes + commentBytes;
   }
   if (cursor !== centralEnd) throw new Error('tiinex.zip.central-directory-size-mismatch');
@@ -242,7 +247,8 @@ async function consumeEntry(source: ByteSource, entry: CentralEntry, centralOffs
   const nameBytes = header.readUInt16LE(26), extraBytes = header.readUInt16LE(28);
   const dataOffset = entry.localOffset + 30 + nameBytes + extraBytes;
   requireRange(centralOffset, dataOffset, entry.compressedBytes);
-  const localName = (await source.read(entry.localOffset + 30, nameBytes)).toString('utf8').replace(/\\/g, '/');
+  const localNameData = await source.read(entry.localOffset + 30, nameBytes);
+  const localName = entry.exactPaths ? new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(localNameData) : localNameData.toString('utf8').replace(/\\/g, '/');
   if (localName !== entry.rawName || header.readUInt16LE(6) !== entry.flags || header.readUInt16LE(8) !== entry.compression) throw new Error(`tiinex.zip.local-entry-mismatch:${entry.path}`);
   if (!(entry.flags & 8) && (header.readUInt32LE(14) !== entry.crc32 || header.readUInt32LE(18) !== entry.compressedBytes || header.readUInt32LE(22) !== entry.bytes)) throw new Error(`tiinex.zip.local-size-or-crc-mismatch:${entry.path}`);
   if (entry.compression === 0 && entry.compressedBytes !== entry.bytes) throw new Error(`tiinex.zip.entry-size-mismatch:${entry.path}`);

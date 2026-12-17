@@ -34,7 +34,8 @@ import { scopedOperatorPartySources } from '../dist/core/operatorPartySourceScop
 import { orderedBoundedMap } from '../dist/core/orderedBoundedMap.js';
 import { incomingRestorationEntries } from '../dist/vscode/incomingRestoreEntries.js';
 import { IncomingReviewScheduler } from '../dist/vscode/incomingReviewScheduler.js';
-import { blockedCarrierHasNewSource } from '../dist/core/incomingAutoRetry.js';
+import { blockedCarrierHasNewSource, qualifyIncomingWithGrace, isIncomingArrivalError } from '../dist/core/incomingAutoRetry.js';
+import { latestPackageNames, packageDisplayName } from '../dist/core/carrierFilename.js';
 import { participantProjectionFromManufactureReceipt } from '../dist/core/participantProjection.js';
 import { assertStableQualifiedCarrierAllocation, qualifiedCarrierAllocationFromManufactureReceipt } from '../dist/core/carrierAllocation.js';
 import { applyExactHandoffEndpointSelection, applyHandoffEndpointAuthoringSelection, endpointCandidatesForAuthoringSource, endpointCandidatesForExplicitSource, exactHandoffEndpointMarkdownLink, mergeExactHandoffEndpointChoices, mergeHandoffEndpointAuthoringChoices } from '../dist/core/handoffEndpointSelection.js';
@@ -62,6 +63,251 @@ async function test(name, fn) {
 async function rejectsCode(fn, code) {
   await assert.rejects(fn, (error) => String(error?.message || error).includes(code));
 }
+
+await test('Latest To Incoming policy preserves old settings and requires an actual qualified To endpoint', async () => {
+  const {latestToIncomingPolicy,hasQualifiedOperatorHandoff}=await import('../dist/core/autoIncoming.js');
+  for(const [input,expected] of [[true,'always'],[false,'never'],['never','never'],['always','always'],['operator-handoff','operator-handoff'],[undefined,'never']]) assert.equal(latestToIncomingPolicy(input),expected);
+  const role='business::.topics/roles/sigma.trace.md';
+  const operator={state:'resolved',recipientTargets:[role]};
+  const endpoint={pointerPath:'p',endpointParty:'to',targetCarrierKind:'workspace-archive-entry',targetWorkspaceId:'business',targetInnerPath:'.topics/roles/sigma.trace.md',resolution:{state:'qualified'}};
+  const route={state:'qualified',requiredClosure:{state:'qualified'},endpointRolePointers:['p']};
+  const orientation={status:'ready',routes:[route],endpointRoles:[endpoint]};
+  assert.equal(hasQualifiedOperatorHandoff(orientation,operator),true);
+  for(const variant of [{...orientation,status:'blocked'},{...orientation,routes:[]},{...orientation,routes:[{...route,requiredClosure:{state:'blocked'}}]},{...orientation,routes:[{...route,endpointRolePointers:['other']}]},{...orientation,endpointRoles:[{...endpoint,endpointParty:'from'}]},{...orientation,endpointRoles:[{...endpoint,targetWorkspaceId:'other'}]},{...orientation,endpointRoles:[{...endpoint,resolution:{state:'unresolved'}}]}]) assert.equal(hasQualifiedOperatorHandoff(variant,operator),false);
+  assert.equal(hasQualifiedOperatorHandoff(orientation,{...operator,state:'unknown'}),false);
+  assert.equal(hasQualifiedOperatorHandoff(orientation,{...operator,recipientTargets:['other::.topics/roles/sigma.trace.md']}),false);
+});
+
+await test('Workspace import reserves a new child and never replaces an existing directory', async () => {
+  const fs=await import('node:fs/promises'),os=await import('node:os');
+  const {copyWorkspaceIntoNewChild,workspaceImportChildName}=await import('../dist/host/workspaceImport.js');
+  const tmp=await fs.mkdtemp(path.join(os.tmpdir(),'tiinex-import-test-'));
+  try {
+    const source=path.join(tmp,'source'),parent=path.join(tmp,'parent');
+    await fs.mkdir(path.join(source,'.topics/.workspaces'),{recursive:true});
+    await fs.mkdir(path.join(source,'empty'));
+    await fs.writeFile(path.join(source,'raw.bin'),Buffer.from([0,255,1]));
+    await fs.writeFile(path.join(source,'empty.bin'),Buffer.alloc(0));
+    await fs.writeFile(path.join(source,'.topics/.workspaces/111.workspace.md'),'descriptor');
+    await fs.mkdir(path.join(parent,'repo/.git'),{recursive:true});
+    await fs.writeFile(path.join(parent,'repo/.git/HEAD'),'untouched');
+    await fs.mkdir(path.join(parent,'111'));
+    await fs.writeFile(path.join(parent,'111','existing'),'untouched');
+    await assert.rejects(copyWorkspaceIntoNewChild(source,parent,'111'),/EEXIST/);
+    assert.equal(await fs.readFile(path.join(parent,'111','existing'),'utf8'),'untouched');
+    const target=await copyWorkspaceIntoNewChild(source,parent,'112');
+    assert.equal(target,path.join(parent,'112'));
+    assert.deepEqual(await fs.readFile(path.join(target,'raw.bin')),Buffer.from([0,255,1]));
+    assert.equal((await fs.stat(path.join(target,'empty.bin'))).size,0);
+    assert.ok((await fs.stat(path.join(target,'empty'))).isDirectory());
+    assert.equal(await fs.readFile(path.join(parent,'repo/.git/HEAD'),'utf8'),'untouched');
+    await assert.rejects(copyWorkspaceIntoNewChild(source,source,'child'),/destination-inside-source/);
+    for(const id of ['../other','..','CON','name.','name:stream']) assert.throws(()=>workspaceImportChildName(id));
+    await fs.mkdir(path.join(source,'.git'));
+    await assert.rejects(copyWorkspaceIntoNewChild(source,parent,'113'),/unsupported-local-material/);
+    await assert.rejects(fs.stat(path.join(parent,'113')),/ENOENT/);
+    await fs.rm(path.join(source,'.git'),{recursive:true});
+    if(process.platform!=='win32') { await fs.symlink(path.join(parent,'repo'),path.join(source,'link')); await assert.rejects(copyWorkspaceIntoNewChild(source,parent,'114'),/unsupported-local-material/); }
+  } finally {await fs.rm(tmp,{recursive:true,force:true});}
+});
+
+await test('Additive Workspace merge preserves existing bytes and rejects conflicts or changed plans before writes', async () => {
+  const fs=await import('node:fs/promises'),os=await import('node:os');
+  const {planWorkspaceImportMerge,applyWorkspaceImportMerge}=await import('../dist/host/workspaceImport.js');
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'tiinex-merge-test-'));
+  try {
+    const source=path.join(root,'source'),target=path.join(root,'target');
+    await fs.mkdir(path.join(source,'new'),{recursive:true});
+    await fs.mkdir(path.join(target,'.git'),{recursive:true});
+    await fs.writeFile(path.join(source,'same'),'same');
+    await fs.writeFile(path.join(source,'new','binary'),Buffer.from([0,255,1]));
+    await fs.writeFile(path.join(source,'empty'),Buffer.alloc(0));
+    await fs.writeFile(path.join(target,'same'),'different');
+    await fs.writeFile(path.join(target,'.git','HEAD'),'untouched');
+    await fs.writeFile(path.join(target,'local'),'local work');
+    const conflict=await planWorkspaceImportMerge(source,target);
+    assert.deepEqual(conflict.conflicts,['same']);
+    await assert.rejects(applyWorkspaceImportMerge(conflict),/merge-conflict/);
+    await assert.rejects(fs.stat(path.join(target,'new')),/ENOENT/);
+    await fs.writeFile(path.join(target,'same'),'same');
+    const stale=await planWorkspaceImportMerge(source,target);
+    await fs.writeFile(path.join(target,'empty'),'occupied');
+    await assert.rejects(applyWorkspaceImportMerge(stale),/merge-plan-changed/);
+    await assert.rejects(fs.stat(path.join(target,'new')),/ENOENT/);
+    await fs.unlink(path.join(target,'empty'));
+    await applyWorkspaceImportMerge(await planWorkspaceImportMerge(source,target));
+    assert.deepEqual(await fs.readFile(path.join(target,'new','binary')),Buffer.from([0,255,1]));
+    assert.equal((await fs.stat(path.join(target,'empty'))).size,0);
+    assert.equal(await fs.readFile(path.join(target,'.git','HEAD'),'utf8'),'untouched');
+    assert.equal(await fs.readFile(path.join(target,'local'),'utf8'),'local work');
+    const done=await planWorkspaceImportMerge(source,target); assert.equal(done.additions.length,0); assert.equal(done.conflicts.length,0);
+    await assert.rejects(planWorkspaceImportMerge(source,source),/overlapping/);
+  } finally {await fs.rm(root,{recursive:true,force:true});}
+});
+
+await test('Standalone Outgoing and Handoff leaf actions bind the selected exact source', async () => {
+  const {execFileSync}=await import('node:child_process');
+  execFileSync(process.execPath,[path.join(HERE,'standalone-outgoing.behavior.cjs')],{stdio:'inherit'});
+});
+
+await test('Conversation conversion follows declared preservation and Parent, not sibling filenames; native toolbar and prefix policies stay distinct', async () => {
+  const {conversationLeaves,nearestConversationCarrier}=await import('../dist/core/conversationContinuation.js');
+  const {sameCarrierPrefix}=await import('../dist/core/carrierFilename.js');
+  const base='.topics/conversations/';
+  const item=(name,parent,markdown)=>({workspaceId:'111',path:base+name,parentTarget:parent,markdown,title:name});
+  const root=item('001.trace.md','','## Preserved Material\n[Older](old.handoff-package.zip)');
+  const mid=item('001-1.trace.md','001.trace.md','## Preserved Material\n### Attachment\n[Previous](prior.handoff-package.zip.docx)');
+  const leaf=item('001-1-1.trace.md','001-1.trace.md','```md\n## Preserved Material\n[Fake](fake.handoff-package.zip)\n```\n## Preserved Material\n[Other](note.txt)\n## Interpretation Limits\n[Unrelated](outside.handoff-package.zip)');
+  const sibling=item('001-2.trace.md','001.trace.md','## Preserved Material\n[Sibling](sibling.handoff-package.zip)');
+  const artifacts=[root,mid,leaf,sibling];
+  assert.deepEqual(conversationLeaves(artifacts).map(a=>a.path),[leaf.path,sibling.path]);
+  assert.deepEqual(nearestConversationCarrier(artifacts,leaf),[base+'prior.handoff-package.zip.docx']);
+  assert.deepEqual(nearestConversationCarrier(artifacts,sibling),[base+'sibling.handoff-package.zip']);
+  assert.throws(()=>nearestConversationCarrier([root,leaf],leaf),/parent-unavailable/);
+  assert.equal(sameCarrierPrefix('tiinex-core-001-1.handoff-package.zip','tiinex-core-002-anchor-to-sigma.handoff-package.zip'),true);
+  assert.equal(sameCarrierPrefix('tiinex-core-001.handoff-package.zip','tiinex-chrome-001.handoff-package.zip'),false);
+  assert.equal(sameCarrierPrefix('unknown.zip','unknown.zip'),false);
+  const manifest=JSON.parse((await import('node:fs')).readFileSync(path.join(HERE,'../package.json'),'utf8'));
+  const settings=manifest.contributes.configuration.properties;
+  assert.equal(settings['tiinex.incoming.swapTabDuringReplace'].default,true);
+  assert.equal(settings['tiinex.incoming.closePreviousPackagesWithSamePrefix'].default,false);
+  assert.equal(settings['tiinex.workspaceDiscovery.autoRefresh'].default,true);
+  const commands=manifest.contributes.commands;
+  for(const [command,view] of [['tiinex.discovery.selectFolder','tiinex.discovery'],['tiinex.discoveryWorkspaces.selectFolder','tiinex.discoveryWorkspaces'],['tiinex.incoming.receiveWorkspace','tiinex.incoming'],['tiinex.outgoing.selectFolder','tiinex.outgoing']]) {
+    assert.equal(commands.find(c=>c.command===command).icon,'$(folder-opened)');
+    const row=manifest.contributes.menus['view/title'].find(c=>c.command===command);
+    assert.equal(row.group,'navigation@80');assert.equal(row.when,'view == '+view);
+  }
+});
+
+await test('Closed Workspace Discovery rows stay hidden until their own source changes', async () => {
+  const fs = await import('node:fs/promises');
+  const os = await import('node:os');
+  const {createDeterministicStoredZip} = await import('../node_modules/@tiinex/core/src/tooling/portable/output/deterministic.zip.js');
+  const {discoverStandaloneWorkspaces, WorkspaceDiscoveryDismissals} = await import('../dist/host/workspaceDiscovery.js');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(),'tiinex-discovery-close-'));
+  try {
+    const descriptor='.topics/.workspaces/111.workspace.md';
+    const markdown='# Continuity Context\n\n- Current\n  - Current Schema: tiinex.workspace.v1\n\n---\n\n# 111\n';
+    const dir=path.join(root,'111'), other=path.join(root,'other'), archive=path.join(root,'111.zip');
+    for (const folder of [dir,other]) {
+      await fs.mkdir(path.join(folder,'.topics/.workspaces'),{recursive:true});
+      await fs.writeFile(path.join(folder,descriptor),markdown);
+      await fs.mkdir(path.join(folder,'nested'),{recursive:true});
+      await fs.writeFile(path.join(folder,'nested','raw.bin'),Buffer.from([1,2,3]));
+    }
+    const zip = value=>createDeterministicStoredZip([{name:descriptor,data:markdown},{name:'raw.bin',data:Buffer.from([value])}]);
+    await fs.writeFile(archive,zip(1));
+    const closed=new WorkspaceDiscoveryDismissals();
+    const list=()=>discoverStandaloneWorkspaces(root);
+    const names=async()=> (await closed.visible(await list())).map(c=>c.name).sort();
+    const candidates=await list();
+    await closed.close(candidates.find(c=>c.source===dir));
+    await closed.close(candidates.find(c=>c.source===archive));
+    assert.deepEqual(await names(),['other']);
+    assert.deepEqual(await names(),['other']); // Refresh is not reopen.
+    assert.equal(closed.affectsClosedDirectory(path.join(dir,'nested','raw.bin')),true);
+    assert.equal(closed.affectsClosedDirectory(path.join(other,'nested','raw.bin')),false);
+    assert.equal(closed.affectsClosedDirectory(path.join(dir,'.git','index')),false);
+    await fs.mkdir(path.join(dir,'.git')); await fs.writeFile(path.join(dir,'.git','index'),'local git');
+    await fs.writeFile(path.join(other,'nested','raw.bin'),'unrelated');
+    assert.deepEqual(await names(),['other']);
+    const nested=path.join(dir,'nested','raw.bin');
+    const prior=await fs.stat(nested);
+    await fs.writeFile(nested,Buffer.from([4,5,6]));
+    await fs.utimes(nested,prior.atime,prior.mtime);
+    assert.deepEqual(await names(),['111','other']);
+    assert.equal(closed.affectsClosedDirectory(nested),false);
+    await closed.close((await list()).find(c=>c.source===dir));
+    await fs.rm(nested);
+    assert.deepEqual(await names(),['111','other']);
+    await closed.close((await list()).find(c=>c.source===dir));
+    await fs.writeFile(nested,Buffer.alloc(0));
+    assert.deepEqual(await names(),['111','other']);
+    const newZip=zip(2); await fs.writeFile(archive,newZip);
+    assert.deepEqual(await names(),['111','111.zip','other']);
+    assert.deepEqual(await fs.readFile(archive),Buffer.from(newZip));
+    assert.equal(await fs.readFile(path.join(dir,'.git','index'),'utf8'),'local git');
+    await closed.clear(await list());
+    assert.deepEqual(await names(),[]);
+    await fs.writeFile(path.join(other,'nested','raw.bin'),'new content');
+    assert.deepEqual(await names(),['other']);
+    const later=path.join(root,'later');await fs.mkdir(path.join(later,'.topics/.workspaces'),{recursive:true});await fs.writeFile(path.join(later,descriptor),markdown);
+    assert.deepEqual(await names(),['later','other']);
+    const manifest=JSON.parse(await fs.readFile(path.join(HERE,'../package.json'),'utf8'));
+    assert.equal(manifest.contributes.commands.find(c=>c.command==='tiinex.discoveryWorkspaces.close').icon,'$(close)');
+    assert.equal(manifest.contributes.commands.find(c=>c.command==='tiinex.discoveryWorkspaces.clear').icon,'$(clear-all)');
+    const clear=manifest.contributes.menus['view/title'].find(c=>c.command==='tiinex.discoveryWorkspaces.clear');
+    assert.equal(clear.group,'navigation@50');assert.equal(clear.when,'view == tiinex.discoveryWorkspaces');
+    const row=manifest.contributes.menus['view/item/context'].find(c=>c.command==='tiinex.discoveryWorkspaces.close');
+    assert.equal(row.group,'inline@9'); assert.equal(row.when,'view == tiinex.discoveryWorkspaces && viewItem == tiinex.discoveryWorkspace');
+    const controller=await fs.readFile(path.join(HERE,'../src/operatorTrees.ts'),'utf8');
+    assert.match(controller,/register\('tiinex\.discoveryWorkspaces\.close'/);
+    assert.match(controller,/if \(autoClear\) await this\.clearWorkspaceDiscovery\(\)/);
+    assert.match(controller,/nested\.onDidCreate\(changed\); nested\.onDidChange\(changed\); nested\.onDidDelete\(changed\)/);
+  } finally { await fs.rm(root,{recursive:true,force:true}); }
+});
+
+await test('Workspace Discovery expands directory and ZIP sources without receiving or packing', async () => {
+  const {execFileSync}=await import('node:child_process');
+  execFileSync(process.execPath,[path.join(HERE,'workspace-discovery-expansion.behavior.cjs')],{stdio:'inherit'});
+});
+
+await test('Workspace discovery has independent folders, pointerless intake and exact archive custody', async () => {
+  const fs = await import('node:fs/promises');
+  const os = await import('node:os');
+  const {createDeterministicStoredZip} = await import('../node_modules/@tiinex/core/src/tooling/portable/output/deterministic.zip.js');
+  const {discoverStandaloneWorkspaces, standaloneWorkspaceCandidate, withStandaloneWorkspaceRoots, verifyStandaloneArchiveCarrier} = await import('../dist/host/workspaceDiscovery.js');
+  const {sha256File} = await import('../dist/host/zip.js');
+  const {indexCarrierPackage, bindQualifiedCarrierWorkspaces} = await import('../dist/carrierIndex.js');
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'tiinex-standalone-workspace-test-'));
+  try {
+    const descriptor='.topics/.workspaces/111.workspace.md';
+    const markdown='# Continuity Context\n\n- Current\n  - Current Schema: tiinex.workspace.v1\n\n---\n\n# 111\n';
+    const members=[{name:descriptor,data:markdown},{name:'raw.bin',data:Buffer.from([0,255,1])},{name:'empty.bin',data:Buffer.alloc(0)}];
+    const standalone=path.join(root,'111.zip'), dir=path.join(root,'directory');
+    await fs.mkdir(path.join(dir,'.topics/.workspaces'),{recursive:true});
+    for (const m of members) await fs.writeFile(path.join(dir,m.name),m.data);
+    await fs.writeFile(standalone,createDeterministicStoredZip(members.map(m=>({...m,name:`111/${m.name}`}))));
+    const outer=path.join(root,'candidate.handoff-package.zip'), inner=createDeterministicStoredZip(members);
+    const artifactPath='001-3-workspace-111.workspace.md',archivePath='001-3-workspace-111.workspace.zip';
+    await fs.writeFile(outer,createDeterministicStoredZip([{name:artifactPath,data:markdown},{name:archivePath,data:inner}]));
+    const before=await sha256File(standalone);
+    const discovered=await discoverStandaloneWorkspaces(root);
+    assert.deepEqual(discovered.map(x=>x.name).sort(),['111.zip','directory']);
+    await withStandaloneWorkspaceRoots([await standaloneWorkspaceCandidate(standalone)],async ([source])=>{
+      assert.deepEqual([...source.archiveFiles.keys()].sort(),members.map(m=>m.name).sort());
+      await verifyStandaloneArchiveCarrier(outer,[{workspaceId:'111',archivePath}],new Map([['111',source]]));
+      const damaged=path.join(root,'damaged.zip');
+      await fs.writeFile(damaged,createDeterministicStoredZip([{name:archivePath,data:createDeterministicStoredZip(members.map(m=>m.name==='raw.bin'?{...m,data:Buffer.from([0,255,2])}:m))}]));
+      await assert.rejects(verifyStandaloneArchiveCarrier(damaged,[{workspaceId:'111',archivePath}],new Map([['111',source]])),/archive-bytes-changed/);
+    });
+    assert.equal(await sha256File(standalone),before);
+    const bad=path.join(root,'outside.workspace.zip');
+    await fs.writeFile(bad,createDeterministicStoredZip([{name:`111/${descriptor}`,data:markdown},{name:'unrelated.bin',data:'retained'}]));
+    await assert.rejects(withStandaloneWorkspaceRoots([await standaloneWorkspaceCandidate(bad)],async()=>{}),/archive-material-outside-workspace/);
+    const index=await indexCarrierPackage(outer);
+    const bound=await bindQualifiedCarrierWorkspaces(index,[{workspaceId:'111',artifactPath,archivePath,bindingState:'verified'}]);
+    assert.equal(bound.workspaces[0].workspaceId,'111');
+    assert.equal(bound.workspaces[0].artifacts[0].id,`111::${descriptor}`);
+    await assert.rejects(bindQualifiedCarrierWorkspaces(index,[]),/workspace-binding-cardinality/);
+    const manifest=JSON.parse(await fs.readFile(path.join(HERE,'../package.json'),'utf8'));
+    for (const [view,command] of [['tiinex.discovery','tiinex.discovery.selectFolder'],['tiinex.discoveryWorkspaces','tiinex.discoveryWorkspaces.selectFolder']]) assert.ok(manifest.contributes.menus['view/title'].some(item=>item.command===command&&item.when===`view == ${view}`));
+    assert.ok(manifest.contributes.configuration.properties['tiinex.workspaceDiscovery.folder']);
+  } finally {await fs.rm(root,{recursive:true,force:true});}
+});
+
+await test('Guided Entry offers only qualified explicit Role assignment modes without removing context choices', async () => {
+  const {roleAllowsAssignment}=await import('../dist/core/roleAssignment.js');
+  assert.equal(roleAllowsAssignment({assignmentQualification:'qualified',assignmentModes:['explicit-participation']},'explicit-session'),false);
+  assert.equal(roleAllowsAssignment({assignmentQualification:'qualified',assignmentModes:['explicit-session']},'explicit-session'),true);
+  assert.equal(roleAllowsAssignment({assignmentQualification:'unresolved',assignmentModes:[]},'explicit-participation'),false);
+  assert.equal(roleAllowsAssignment({},'explicit-session'),true); // older Core: final render gate remains authoritative
+  const tree=await (await import('node:fs/promises')).readFile(path.join(HERE,'../src/operatorTrees.ts'),'utf8');
+  assert.match(tree,/primaryCandidates = candidates.filter/);
+  assert.match(tree,/groupPartyReferenceCandidates\(available, roleWorkspaces\)/);
+  assert.match(tree,/projectWorkspaceCarrierEntry\(runtime, item.packagePath/);
+});
 
 await test('Newly created Parent refreshes its own Core catalog and exact selection stays fail-closed', async () => {
   const fs = await import('node:fs/promises');
@@ -130,7 +376,8 @@ await test('Outgoing qualified source selection avoids global operator-context i
   const finish = tree.indexOf('type SourceItem', start);
   assert.ok(start > 0 && finish > start);
   const qualification = tree.slice(start, finish);
-  assert.match(qualification, /loadQualifiedLocalWorkspaceChoices\(this\.extensionPath\)/);
+  assert.match(qualification, /this\.localWorkspaceChoices\(\)/);
+  assert.match(tree, /private async localWorkspaceChoices[\s\S]*?loadQualifiedLocalWorkspaceChoices\(this\.extensionPath\)/);
   assert.doesNotMatch(qualification, /loadLocalWorkspaceChoices\(this\.extensionPath\)/);
   const duplicate = [
     { workspaceId: 'business', root: '/repos/business' },
@@ -1235,7 +1482,7 @@ await test('extension contributes stable Discovery, Incoming, Outgoing and Trans
   assert.equal(container?.title, 'Tiinex');
   assert.equal(container?.icon, 'media/tiinex.svg');
   const views = manifest.contributes?.views?.tiinex || [];
-  assert.deepEqual(views.map((item) => item.id), ['tiinex.discovery', 'tiinex.incoming', 'tiinex.outgoing', 'tiinex.transport']);
+  assert.deepEqual(views.map((item) => item.id), ['tiinex.discovery', 'tiinex.discoveryWorkspaces', 'tiinex.incoming', 'tiinex.outgoing', 'tiinex.transport']);
   assert.equal(views.some((item) => item.type === 'webview'), false);
   const commands = new Map((manifest.contributes?.commands || []).map((item) => [item.command, item]));
   assert.equal(commands.get('tiinex.discovery.setIncoming')?.icon, '$(arrow-down)');
@@ -1274,7 +1521,7 @@ await test('extension contributes stable Discovery, Incoming, Outgoing and Trans
   const groupOrder = (command) => Number(String(titleMenus.find((item) => item.command === command)?.group || '').split('@')[1]);
   assert.ok(groupOrder('tiinex.discovery.displayOptions') < groupOrder('tiinex.discovery.selectFolder'));
   assert.ok(groupOrder('tiinex.discovery.selectFolder') < groupOrder('tiinex.discovery.refresh'));
-  assert.ok(groupOrder('tiinex.discovery.selectFolder') < groupOrder('tiinex.discovery.clear'));
+  assert.ok(groupOrder('tiinex.discovery.clear') < groupOrder('tiinex.discovery.selectFolder'));
   assert.ok(groupOrder('tiinex.discovery.clear') < groupOrder('tiinex.discovery.refresh'));
   assert.ok(groupOrder('tiinex.outgoing.new') < groupOrder('tiinex.outgoing.selectWorkspaces'));
   assert.ok(groupOrder('tiinex.outgoing.selectWorkspaces') < groupOrder('tiinex.outgoing.displayOptions'));
@@ -1417,7 +1664,7 @@ await test('Operator Party uses one canonical picker setting with None/manual mo
   assert.match(autoShow, /showInformationMessage\([\s\S]*\{ modal: true \}[\s\S]*'Open Handoff'/, 'Ask must be an explicit modal confirmation before any preview/reveal');
   assert.match(autoShow, /if \(accepted !== 'Open Handoff'\) return;/);
   const titleActions = manifest.contributes.menus['view/title'].filter((item) => item.command === 'tiinex.operator.pickParty');
-  assert.deepEqual(titleActions.map((item) => item.when), ['view == tiinex.discovery']);
+  assert.deepEqual(titleActions.map((item) => item.when), ['view == tiinex.incoming']);
   if (handoffSchema) assert.match(handoffSchema, /input: 'Return To'.*control: 'reference-picker'/);
 });
 
@@ -1432,7 +1679,8 @@ await test('Discovery settings are non-mutating and ordinary builds avoid relink
   assert.equal(Object.hasOwn(properties, 'tiinex.operator.role'), false);
   assert.equal(properties['tiinex.discovery.folder'].default, '');
   assert.equal(properties['tiinex.discovery.autoRefresh'].default, false);
-  assert.equal(properties['tiinex.discovery.latestToIncoming'].default, false);
+  assert.equal(properties['tiinex.discovery.latestToIncoming'].default, 'never');
+  assert.deepEqual(properties['tiinex.discovery.latestToIncoming'].enum, ['never','always','operator-handoff']);
   assert.equal(properties['tiinex.incoming.autoShowPartyHandoff'].default, 'ask');
   assert.deepEqual(properties['tiinex.incoming.autoShowPartyHandoff'].enum, ['no', 'ask', 'yes']);
   assert.match(properties['tiinex.incoming.autoShowPartyHandoff'].description, /Core-projected scope/);
@@ -1568,7 +1816,7 @@ await test('extension activation synchronously registers all native Tiinex views
     for (const key of Object.keys(require.cache)) if (!beforeCache.has(key)) delete require.cache[key];
   }
 
-  assert.deepEqual(registeredViews, ['tiinex.discovery', 'tiinex.incoming', 'tiinex.outgoing', 'tiinex.transport']);
+  assert.deepEqual(registeredViews, ['tiinex.discovery', 'tiinex.discoveryWorkspaces', 'tiinex.incoming', 'tiinex.outgoing', 'tiinex.transport']);
   assert.ok(registeredDocumentSchemes.includes('tiinex-transport'), 'transport receipt preview must register its read-only content provider');
   assert.ok(closeDocumentSubscriptions >= 1, 'transport preview must release closed document material');
   for (const command of ['tiinex.discovery.refresh', 'tiinex.incoming.refresh', 'tiinex.outgoing.refresh', 'tiinex.transport.refresh']) {
@@ -1779,14 +2027,14 @@ await test('Discovery indexes explicit folders and auto-refresh never invokes la
   const tree = await fs.readFile(path.resolve(HERE, '..', 'src', 'operatorTrees.ts'), 'utf8');
   const index = await fs.readFile(path.resolve(HERE, '..', 'src', 'carrierIndex.ts'), 'utf8');
   assert.match(tree, /You need to select a discovery folder/);
-  assert.match(tree, /Select Tiinex discovery folder/);
+  assert.match(tree, /Select Discovery: Packages folder/);
   assert.match(tree, /discovery\.autoRefresh/);
   assert.match(tree, /discovery\.latestToIncoming/);
   assert.match(tree, /refreshDiscovery\(false, false\)/);
   assert.match(tree, /watch\(folder/);
   assert.match(tree, /discoveryIdentity/);
   assert.match(tree, /current\.mtimeMs === existing\.mtimeMs && current\.size === existing\.bytes/);
-  assert.match(index, /\.handoff-package\.zip/);
+  assert.match(index, /carrierDownloadName\(entry\.name\)/);
   assert.doesNotMatch(tree, /Downloads[\\/]Tiinex Inbox/);
   const refreshStart = tree.indexOf('private async refreshDiscovery');
   const refreshEnd = tree.indexOf('private async discoveryChildren', refreshStart);
@@ -2517,7 +2765,8 @@ await test('generic Artifact Authoring renders Core contracts while Handoff host
   assert.match(tree, /refreshDiscoveryAfterPack/);
   assert.doesNotMatch(tree, /participantRoles: item\.participants/);
   assert.match(tree, /workspaceSourceOverrides/);
-  assert.match(tree, /root: item\.stagedRoot \|\| item\.root/);
+  assert.match(tree, /effectiveOutgoingWorkspaceRoot\(workspace: OutgoingWorkspace\): string \{\s*return workspace\.stagedRoot \|\| workspace\.root/);
+  assert.match(tree, /const root = this\.effectiveOutgoingWorkspaceRoot\(item\);\s*if \(root\) workspaceSourceOverrides\.push/);
   assert.match(tree, /const outputDirectory = this\.outgoingFolder\(\) \|\| await this\.selectOutgoingFolder\(this\.discoveryFolder\(\) \|\| undefined, false\)/);
   assert.match(tree, /defaultUri: defaultFolder \? vscode\.Uri\.file\(path\.resolve\(defaultFolder\)\) : undefined/);
   assert.match(tree, /outputDirectory,/);
@@ -2616,7 +2865,7 @@ await test('generic Artifact Authoring renders Core contracts while Handoff host
   assert.match(packageBuilder, /Once that selector is known, manufacture directly/);
   assert.match(packageBuilder, /never reconstruct a Core id/);
   assert.match(packageBuilder, /routeTexts\.length === 1/);
-  assert.match(tree, /qualifiedOutgoingWorkspaceSourceOverrides/);
+  assert.match(tree, /qualifiedOutgoingWorkspaceSources/);
   assert.doesNotMatch(packageBuilder, /Build qualified pointerless Workspace carrier\?|Build qualified Handoff carrier\?/);
   assert.match(tree, /copyOutgoingTransportText/);
   assert.match(tree, /Pack Outgoing first\. Exact transport text/);
@@ -2730,7 +2979,7 @@ await test('Outgoing Files projection indexes exact temporary Core-manufactured 
   assert.match(tree, /return this\.outerCarrierFileChildren\('outgoing', index, ''\)/);
   assert.match(tree, /pointerTargetChildren\('outgoing', node, previewIndex!\)/);
   assert.match(tree, /buildHandoffPackageFromForm\(this\.extensionPath/);
-  assert.match(tree, /const index = await indexCarrierPackage\(built\.outputPath\)/);
+  assert.match(tree, /const index = await this\.carrier\(built\.outputPath\)/);
   assert.doesNotMatch(tree, /Start artifact', pending/);
   assert.doesNotMatch(tree, /Workspace descriptor`, description: descriptorDescription/);
 });
@@ -3120,7 +3369,7 @@ await test('multi-Incoming and Merge/Replace remain selection-first, dry until f
   const outgoingFilesBody = tree.slice(tree.indexOf('private async outgoingCarrierFileChildren()'), tree.indexOf('private async prepareAuthoringSubmission'));
   assert.match(outgoingFilesBody, /outgoingExactCarrierPreview/);
   assert.match(outgoingFilesBody, /buildHandoffPackageFromForm\(this\.extensionPath/);
-  assert.match(outgoingFilesBody, /indexCarrierPackage\(built\.outputPath\)/);
+  assert.match(outgoingFilesBody, /this\.carrier\(built\.outputPath\)/);
   assert.match(outgoingFilesBody, /outerCarrierFileChildren\('outgoing', index, ''\)/);
   assert.doesNotMatch(outgoingFilesBody, /Start artifact|Bootstrap descriptor|Package root|Core allocation · final carrier path pending Pack/);
   assert.match(tree, /Keep Incoming and Outgoing package roots visually identical/);
@@ -3340,7 +3589,7 @@ await test('Auto Discovery retries blocked carriers only after changed source by
   const refresh = tree.slice(tree.indexOf('private async refreshDiscovery('), tree.indexOf('private visibleDiscoveredPackages('));
   assert.match(refresh, /blockedCarrierHasNewSource\(blocked, latest\)/);
   assert.match(refresh, /waitForStableFile\(latest\.path/);
-  assert.ok(refresh.indexOf('if (blockedBytesChanged') > refresh.indexOf('if (stable)'), 'blocked record only removed after file stability');
+  assert.ok(refresh.indexOf('if (blockedBytesChanged') > refresh.indexOf('if (stable &&'), 'blocked record only removed after file stability');
   assert.match(refresh, /this\.carrierCache\.delete\(path\.resolve\(latest\.path\)\)/);
   assert.match(refresh, /await this\.setIncoming\(latest\.path\)/);
 });
@@ -3351,6 +3600,92 @@ await test('Blocked Auto Incoming retries only on new file identity, never trust
   assert.equal(blockedCarrierHasNewSource({ phase: 'blocked', bytes: 3, mtimeMs: 2 }, { bytes: 3, mtimeMs: 2 }), false);
   assert.equal(blockedCarrierHasNewSource({ phase: 'blocked', bytes: 3, mtimeMs: 2 }, { bytes: 4, mtimeMs: 2 }), true);
   assert.equal(blockedCarrierHasNewSource({ phase: 'blocked', bytes: 3, mtimeMs: 2 }, { bytes: 3, mtimeMs: 4 }), true);
+});
+
+await test('Download aliases select the newest physical file without hiding sibling routes or changing labels elsewhere', async () => {
+  const fs = await import('node:fs/promises'), os = await import('node:os');
+  const {discoveryPackages} = await import('../dist/carrierIndex.js');
+  const {carrierDownloadName,workspaceDisplayName,latestWorkspaceCandidates} = await import('../dist/core/carrierFilename.js');
+  const {workspaceArchiveName} = await import('../dist/host/workspaceDiscovery.js');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(),'tiinex-discovery-download-'));
+  try {
+    const base = 'tiinex-site-002-1-anchor-to-sigma';
+    const original = base+'.handoff-package.zip';
+    const one = base+'.handoff-package (1).zip';
+    const two = base+'.handoff-package (2).zip';
+    const ten = base+'.handoff-package (10).zip';
+    const olderForm = base+' (9).handoff-package.zip';
+    const differentRoute = 'tiinex-site-002-1-sigma-to-anchor.handoff-package.zip';
+    const otherPrefix = 'tiinex-core-001.handoff-package.zip';
+    for (const [i,name] of [original,one,two,ten,olderForm,differentRoute,otherPrefix,base+'.handoff-package (11).zip.crdownload',base+'.workspace.zip'].entries()) {
+      await fs.writeFile(path.join(dir,name),String(i));
+      await fs.utimes(path.join(dir,name),new Date(100000),new Date(100000+(100-i)*1000));
+    }
+    assert.deepEqual(carrierDownloadName(two),{canonical:original,revision:2});
+    assert.equal(carrierDownloadName(original+' (2)'),null);
+    assert.equal(isHandoffPackagePath(path.join(dir,original+' (2)')),false);
+    assert.deepEqual(carrierDownloadName(olderForm),{canonical:original,revision:9});
+    assert.equal(packageDisplayName(ten,false),original);
+    assert.equal(packageDisplayName(ten,true),base);
+    assert.equal(isHandoffPackagePath(path.join(dir,two)),true);
+    assert.equal(isHandoffPackagePath(path.join(dir,two+'.crdownload')),false);
+    assert.equal(workspaceArchiveName(two),false);
+    assert.equal(workspaceArchiveName(two+'.docx'),false);
+    const rows = await discoveryPackages(dir);
+    assert.deepEqual(rows.map(x=>x.filename).sort(),[ten,differentRoute,otherPrefix].sort());
+    const winner=rows.find(x=>x.filename===ten);
+    assert.equal(winner.path,path.join(dir,ten));
+    assert.equal(await fs.readFile(winner.path,'utf8'),'3');
+    assert.equal((await fs.readdir(dir)).length,9);
+    await fs.rm(path.join(dir,ten));
+    assert.equal((await discoveryPackages(dir)).some(x=>x.filename===olderForm),true);
+    assert.deepEqual([...latestPackageNames([original,two,'tiinex-site-002-1-1.handoff-package (1).zip'])],['tiinex-site-002-1-1.handoff-package (1).zip']);
+    const workspaces=[{name:'tiinex-chrome-004',kind:'directory'},{name:'tiinex-chrome-005',kind:'directory'},{name:'tiinex-chrome-005.workspace.zip',kind:'archive'},{name:'tiinex-site-003.zip',kind:'archive'},{name:'111',kind:'directory'}];
+    assert.deepEqual(latestWorkspaceCandidates(workspaces),workspaces.slice(1));
+    assert.equal(workspaceDisplayName(workspaces[2].name,'archive',true),'tiinex-chrome-005');
+    assert.equal(workspaceDisplayName(workspaces[3].name,'archive',true),'tiinex-site-003');
+    assert.equal(workspaceDisplayName('project.zip','directory',true),'project.zip');
+  } finally {await fs.rm(dir,{recursive:true,force:true});}
+});
+
+await test('Incoming package presentation hides download aliases without changing physical identity', async () => {
+  const {execFileSync}=await import('node:child_process');
+  execFileSync(process.execPath,[path.join(HERE,'incoming-download-label.behavior.cjs')],{stdio:'inherit'});
+});
+
+await test('Discovery latest packages is filename-only and keeps terminal siblings across prefixes', async () => {
+  const names = [
+    'tiinex-001', 'tiinex-001-1', 'tiinex-001-1-1',
+    'tiinex-blabla-001 ', 'tiinex-blabla-001-1 ', 'tiinex-blabla-001-1-1 ', 'tiinex-blabla-001-1-2 ',
+    'tiinex-tredje-001 ', 'tiinex-tredje-003 ',
+    'tiinex-chrome-004-1-anchor-to-sigma', 'tiinex-chrome-004-1-1-sigma-to-anchor', 'tiinex-chrome-004-1-1-sigma-to-anchor (1)',
+    'tiinex-other-001-1-1', 'tiinex-other-001-10', 'unrecognized-name'
+  ].map(name => name + '.handoff-package.zip');
+  assert.deepEqual([...latestPackageNames(names)], [2, 5, 6, 8, 10, 11, 12, 13, 14].map(i => names[i]));
+  assert.equal(packageDisplayName(names[2], true), 'tiinex-001-1-1');
+  assert.equal(packageDisplayName(names[2], false), names[2]);
+  // No inferred semantic route or mutation of the actual file name.
+  assert.equal(names[2], 'tiinex-001-1-1.handoff-package.zip');
+});
+
+await test('Incoming grace retries only transient arrival errors, never semantic rejection, and respects closed cards', async () => {
+  let calls = 0, waits = 0;
+  const loaded = await qualifyIncomingWithGrace(async () => {
+    if (++calls < 3) throw new Error('tiinex.zip.eocd-missing');
+    return 'qualified';
+  }, async () => { waits++; }, () => true);
+  assert.equal(loaded, 'qualified');
+  assert.equal(calls, 3); assert.equal(waits, 2);
+  for (const code of ['tiinex.zip.entry-crc-mismatch:a', 'tiinex.zip.duplicate-path:a', 'tiinex.package.not-ready']) {
+    assert.equal(isIncomingArrivalError(new Error(code)), false);
+    await rejectsCode(() => qualifyIncomingWithGrace(async () => { throw new Error(code); }, async () => { throw Error('unexpected retry'); }, () => true), code);
+  }
+  calls = 0; waits = 0;
+  await rejectsCode(() => qualifyIncomingWithGrace(async () => { calls++; throw Error('tiinex.zip.too-small'); }, async () => { waits++; }, () => waits === 0), 'tiinex.zip.too-small');
+  assert.equal(calls, 1); assert.equal(waits, 1);
+  calls = 0;
+  await rejectsCode(() => qualifyIncomingWithGrace(async () => { calls++; throw Error('tiinex.zip.eocd-missing'); }, async () => {}, () => true), 'tiinex.zip.eocd-missing');
+  assert.equal(calls, 3);
 });
 
 await test('safe landing paths reject traversal and absolute forms', async () => {
@@ -4215,7 +4550,8 @@ await test('Guided Entry Role discovery reuses Core current-role authoring refer
   const guided = tree.slice(tree.indexOf('private async guidedEntryTransportText'), tree.indexOf('private closeTransport', tree.indexOf('private async guidedEntryTransportText')));
   assert.doesNotMatch(guided, /projectWorkspaceSessionRoles\(/, 'Guided Entry must not own a separate session-role discovery loop');
   assert.match(guided, /this\.qualifiedPartyCatalog\(runtime, \{[\s\S]*?carrierSources: \[\{ packagePath: item\.packagePath \}\]/);
-  assert.match(guided, /groupPartyReferenceCandidates\(candidates, roleWorkspaces\)/);
+  assert.match(guided, /groupPartyReferenceCandidates\(primaryCandidates, roleWorkspaces\)/);
+  assert.match(guided, /groupPartyReferenceCandidates\(available, roleWorkspaces\)/);
   assert.doesNotMatch(guided, /candidate\.qualification === 'qualified-exact'/, 'Guided Entry must expose every Core-current Role leaf and let its own shared projection requalify material.');
   assert.match(guided, /reference: candidate\.reference/);
   assert.match(guided, /\{ label: 'None', description: 'No Session Role binding', candidate: null \}/);
@@ -4355,6 +4691,28 @@ await test('staged-validation wrapper carries only explicit staged paths and cle
   });
   await projectStagedValidation(runtime, '/repo', ['.topics/current.trace.md', 'README.md'], fx.runner);
   await assert.rejects(fs.access(path.dirname(descriptorPath)));
+});
+
+await test('staged-validation retries only Core-selected immutable Parent reads and keeps the returned gate authoritative', async () => {
+  const runtime = { root: '/runtime', entrypoint: '/runtime/tiinex-portable.mjs', nodeExecutable: 'node', dispose: async () => undefined };
+  const fs = await import('node:fs/promises');
+  const target = 'https://github.com/Tiinex/business/blob/' + 'a'.repeat(40) + '/.topics/project.trace.md';
+  const read = { target, repository: 'Tiinex/business', commit: 'a'.repeat(40), path: '.topics/project.trace.md', markdown: '# Continuity Context\n', sha256: 'b'.repeat(64) };
+  const requested = [];
+  let dir = '';
+  const fx = fakeRunner(async (_key, index, call) => {
+    const staged = call.args[call.args.indexOf('--staged') + 1];
+    dir = path.dirname(staged);
+    assert.deepEqual(JSON.parse(await fs.readFile(staged, 'utf8')), {stagedPaths: ['.topics/current.trace.md']});
+    const retry = call.args.includes('--parent-repository-reads');
+    if (retry) assert.deepEqual(JSON.parse(await fs.readFile(call.args[call.args.indexOf('--parent-repository-reads') + 1], 'utf8')), [read]);
+    return {code: 1, stdout: JSON.stringify({status:'blocked',state:'blocked',blockingFindingCount:1,parentRepositoryTargets:[target,target],findings:[]}), stderr:''};
+  });
+  const result = await projectStagedValidation(runtime, '/repo', ['.topics/current.trace.md'], fx.runner, async url => {requested.push(url);return read;});
+  assert.deepEqual(requested,[target]);
+  assert.equal(fx.calls.length,2);
+  assert.equal(result.state,'blocked'); // the host cannot promote a read to acceptance
+  await assert.rejects(fs.access(dir));
 });
 
 await test('staged path discovery is exact, null-delimited, and slash-normalized before shared validation', async () => {

@@ -34,6 +34,9 @@ export function presentOperatorError(error: unknown): OperatorErrorPresentation 
   if (/tooling-bootstrap\.runtime-source\.mismatch|core-source-runtime/i.test(message)) {
     return { cancelled: false, summary: 'The selected Core Workspace and the manufacturing runtime do not match. Tiinex will not manufacture mixed Core bytes; reselect or refresh the exact Workspace source before retrying.', detail, code };
   }
+  if (/workspace\.(?:sibling-dimension-invalid|archive-coordinate-mismatch)/i.test(message)) {
+    return { cancelled: false, summary: 'The selected Core may predate the Workspace coordinate fix. If a carried Core is selected, choose the reviewed updated Local Core or explicitly omit Core, then requalify Pack. Do not rename the Workspace. No package was accepted.', detail, code };
+  }
   if (/endpoint-(?:unqualified|ambiguous)|endpoint-reference/i.test(message)) {
     return { cancelled: false, summary: 'The selected Handoff endpoint is no longer uniquely qualified. Refresh the endpoint choices and select it again.', detail, code };
   }

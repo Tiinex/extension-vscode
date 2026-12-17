@@ -1,0 +1,5 @@
+const assert=require('node:assert/strict'), Module=require('module');
+const original=Module._load;
+Module._load=function(name,...args){if(name==='vscode')return {workspace:{workspaceFolders:[],getConfiguration:()=>({get:(key,def)=>def??''})},window:{}};return original.call(this,name,...args)};
+const {qualifiedStandaloneWorkspaces}=require('./vscode/dist/vscode/standaloneWorkspaceIntake.js');
+(async()=>{const result=await qualifiedStandaloneWorkspaces(__dirname+'/probe-extension',__dirname+'/discovery-probe'); assert.deepEqual(result.map(x=>x.name).sort(),['111','111.zip']); console.log('PASS actual directory and ZIP independently qualified; malformed descriptor directory and bogus.workspace.zip excluded');})().catch(e=>{console.error(e);process.exitCode=1});

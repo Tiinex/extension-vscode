@@ -1,0 +1,19 @@
+Local integrated source fixture (not installed Windows or registry acceptance).
+Predecessor SHA-256 ae578ddd0cb47285922d9151ba5fdaf93e415db5291faab1112c8694398240d7
+Physical winner tiinex-core-002-2-1-1-1-1-1-1-1-anchor-to-sigma.handoff-package (2).zip
+Canonical display tiinex-core-002-2-1-1-1-1-1-1-1-anchor-to-sigma.handoff-package.zip
+One row; winner even with older mtime; suppress winner without older duplicates; exact bytes unchanged.
+Actual alias orientation ready; 5 qualified Workspaces.
+95 TypeScript modules transpiled without diagnostics; strict host-neutral changed modules PASS.
+PASS standalone Outgoing selection and explicit leaf authoring: exact source, exclusive alternatives, read-only ZIP, closed snapshot blocked, selected Parent retained across representation changes, changed/missing/unqualified Parent never replaced
+✓ Closed Workspace Discovery rows stay hidden until their own source changes
+PASS Workspace Discovery expansion: directory + ZIP, shared Feed/Files/Lineage, nested preview routing, cached until refresh, root-only actions, latest/hide options, clear includes filtered rows, sources unchanged
+✓ Download aliases select the newest physical file without hiding sibling routes or changing labels elsewhere
+210/210 Tiinex VS Code bridge core cases passed.
+✓ Transition Definition and Companion forms consume real Core-owned nested declaration creation contracts
+✓ Move/Rebase Explorer and Attach to Form expose one qualified Core planning/apply boundary
+✓ large disk-backed carrier members and aggregate extraction have no historical fixed host ceiling
+PASS strict TS 5.8.3 Outgoing staging method; Windows TS6053 and old TS2345 and both TS2322 errors reproduced and corrected
+✓ Outgoing carried workspace staging preserves optional-path narrowing across ZIP callbacks
+First fixture run lacked compiled dist; transpiled then final suite passed. Source-based local Core composition, not published registry composition.
+No private material, complete test logs or binary test fixtures included.

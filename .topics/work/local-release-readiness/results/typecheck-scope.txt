@@ -1,0 +1,1 @@
+Targeted strict TypeScript for src/tiinex/bootstrap.ts exited 0 with available global TypeScript and Node typings; all 88 source modules syntax-transpiled with 0 errors. Locked VS Code SDK and registry composition were not available; this is not a full SDK build.

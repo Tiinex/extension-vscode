@@ -1,12 +1,14 @@
+import { copyWorkspaceIntoNewChild, workspaceImportMaterialIdentity } from './host/workspaceImport';
+import { repositoryContainsPath } from './core/repositoryPath';
 import os from 'node:os';
 import path from 'node:path';
-import { access, copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, readlink, rm, writeFile } from 'node:fs/promises';
+import { access, copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, readlink, realpath, rm, writeFile } from 'node:fs/promises';
 import * as vscode from 'vscode';
 import { preferredNodeExecutable } from './host/nodeExecutable';
 import { IndexedCarrierPackage, IndexedCarrierWorkspace } from './carrierIndex';
 import { incomingSourceStatus, incomingSourceUnavailableMessage, copyQualifiedIncomingSnapshot } from './core/incomingSource';
 import { loadIncomingLocalWorkspaceChoices, PackageWorkspaceChoice } from './packageBuilder';
-import { compareIncomingWorkspaceToLocal, prepareBundledRuntime, prepareHostCoreRuntime, projectWorkspacePackageSources, SourceFrontierComparisonResult, WorkspacePackageSourcesResult } from './tiinex/bootstrap';
+import { compareIncomingWorkspaceToLocal, prepareBundledRuntime, prepareHostCoreRuntime, projectWorkspacePackageSources, SourceFrontierComparisonResult, WorkspacePackageSourcesResult, runTiinexJson } from './tiinex/bootstrap';
 import { withZipFile, withZipEntryFile } from './host/zip';
 import { safeRelativePath, safeTarget } from './core/paths';
 import {
@@ -599,7 +601,7 @@ async function applyFileMerge(plan: WorkspaceApplyPlan, scratch: string): Promis
   }
 }
 
-async function applyReplace(plan: WorkspaceApplyPlan, scratch: string): Promise<boolean> {
+async function applyReplace(plan: WorkspaceApplyPlan, scratch: string, beforeReplace?: () => Promise<void>): Promise<boolean> {
   const local = await walkTree(plan.local.root);
   const all = [...new Set([...local.files, ...local.symlinks, ...plan.snapshot.files])];
   const ignored = new Set([...plan.preOperationIgnoredPaths, ...await ignoredPaths(plan.local.root, all, plan.hasGit, scratch)]);
@@ -616,6 +618,7 @@ async function applyReplace(plan: WorkspaceApplyPlan, scratch: string): Promise<
     await copyFile(safeTarget(plan.local.root, relative), target);
   }
   let mutated = false;
+  await beforeReplace?.();
   try {
     for (const relative of replaceable) { await rm(safeTarget(plan.local.root, relative), { recursive: true, force: true }); mutated = true; }
     for (const relative of incomingFiles) {
@@ -638,7 +641,7 @@ async function applyReplace(plan: WorkspaceApplyPlan, scratch: string): Promise<
   }
 }
 
-async function executePlan(plan: WorkspaceApplyPlan, scratch: string): Promise<FileMergeExecution & { nativeConflictPaths: string[] }> {
+async function executePlan(plan: WorkspaceApplyPlan, scratch: string, beforeReplace?: () => Promise<void>): Promise<FileMergeExecution & { nativeConflictPaths: string[] }> {
   // Stage=yes uses a package-wide staging closure, so a preserved dirty tree
   // would absorb unrelated human work. Fail before any mutation if a stale or
   // constructed plan bypasses the normal dirty-resolution UX.
@@ -672,7 +675,7 @@ async function executePlan(plan: WorkspaceApplyPlan, scratch: string): Promise<F
     };
   }
   if (plan.strategy === 'merge') return { ...await applyFileMerge(plan, scratch), nativeConflictPaths: [] };
-  return { affected: await applyReplace(plan, scratch), conflicts: false, textConflictPaths: [], binaryConflictPaths: [], nativeConflictPaths: [] };
+  return { affected: await applyReplace(plan, scratch, beforeReplace), conflicts: false, textConflictPaths: [], binaryConflictPaths: [], nativeConflictPaths: [] };
 }
 
 async function applyIncomingStagePolicy(plan: WorkspaceApplyPlan, result: FileMergeExecution & { nativeConflictPaths: string[] }): Promise<boolean> {
@@ -691,9 +694,13 @@ function planSummary(plans: WorkspaceApplyPlan[]): string {
   }).join('\n');
 }
 
-export async function applyIncomingWorkspaces(extensionPath: string, index: IndexedCarrierPackage, workspaceIds: string[], forcedStrategy?: IncomingApplyStrategy): Promise<IncomingApplyResult | null> {
+/** The direct source is a qualified Workspace representation, not a carrier.
+ * It must enter the same target matching, plan, Git and mutation boundary. */
+export interface DirectIncomingWorkspace { choice: PackageWorkspaceChoice; verifySource?: () => Promise<void> }
+export async function applyIncomingWorkspaces(extensionPath: string, index: IndexedCarrierPackage | null, workspaceIds: string[], forcedStrategy?: IncomingApplyStrategy, direct?: DirectIncomingWorkspace): Promise<IncomingApplyResult | null> {
   const requested = [...new Set(workspaceIds.map((item) => String(item || '').trim()).filter(Boolean))];
   if (!requested.length) return { affectedWorkspaceIds: [], conflictWorkspaceIds: [] };
+  if ((!index && !direct) || (index && direct) || (direct && (requested.length !== 1 || requested[0] !== direct.choice.workspaceId))) throw new Error('tiinex.incoming-apply.source-selection-invalid');
   return withIncomingApplyMutex(async () => vscode.window.withProgress(
     { location: vscode.ProgressLocation.Notification, title: 'Tiinex applying Incoming', cancellable: false },
     async (progress) => {
@@ -714,8 +721,12 @@ export async function applyIncomingWorkspaces(extensionPath: string, index: Inde
           const operationStagePolicy = landingStagePolicy();
           let ordinal = 0;
           let carrierSnapshot: string | undefined;
+          let directIdentity = '';
           for (const workspaceId of requested) {
-            const workspace = index.workspaces.find((item) => item.workspaceId === workspaceId);
+            const workspace = index?.workspaces.find((item) => item.workspaceId === workspaceId) || (direct ? {
+              workspaceId, label: direct.choice.title || workspaceId, descriptorPath: direct.choice.workspaceTargetPath,
+              archivePath: '', repository: direct.choice.repository, ref: direct.choice.ref, descriptorMarkdown: '', artifacts: [], files: []
+            } : undefined);
             if (!workspace) throw new Error(`tiinex.incoming-apply.workspace-missing:${workspaceId}`);
             const local = localById.get(workspaceId);
             if (!local) {
@@ -728,7 +739,26 @@ export async function applyIncomingWorkspaces(extensionPath: string, index: Inde
             const compareStarted = Date.now();
             let comparisonResult: SourceFrontierComparisonResult;
             try {
-              comparisonResult = await compareIncomingWorkspaceToLocal(runtime, index.packagePath, local.root, workspaceId);
+              if (direct) {
+                await direct.verifySource?.();
+                const sourceRoot = await realpath(direct.choice.root), targetRoot = await realpath(local.root);
+                if (repositoryContainsPath(sourceRoot,targetRoot) || repositoryContainsPath(targetRoot,sourceRoot)) throw new Error('tiinex.incoming-apply.overlapping-source-and-target');
+                const sourceCandidate = await qualifyWorkspaceRoot(runtime,sourceRoot,workspaceId);
+                if (sourceCandidate.workspaceTargetPath !== direct.choice.workspaceTargetPath) throw new Error('tiinex.incoming-apply.direct-identity-changed');
+                // Direct directory payloads have the same ordinary-file boundary
+                // as an incoming archive; never copy nested Git or links.
+                directIdentity = await workspaceImportMaterialIdentity(sourceRoot);
+                comparisonResult = await runTiinexJson<SourceFrontierComparisonResult>(runtime,['compare-source-frontiers','--left-kind','local-workspace','--left',local.root,'--left-id',workspaceId,'--right-kind','local-workspace','--right',sourceRoot,'--right-id',workspaceId]);
+                if (comparisonResult.status !== 'ready') throw new Error('tiinex.source-frontier.compare-blocked:direct');
+                // The direct snapshot must not include files the shared Core
+                // source comparison excluded. A material set with generated or
+                // ignored paths is not silently promoted to replacement input.
+                const files = (JSON.parse(directIdentity) as Array<{ directory: boolean; bytes?: number }>).filter(item => !item.directory);
+                const observed = comparisonResult.inputs?.right?.workspaces?.find(item => item.workspaceId === workspaceId)?.snapshot;
+                if (observed?.entryCount !== files.length || observed?.totalBytes !== files.reduce((total,file) => total + (file.bytes || 0),0)) throw new Error('tiinex.incoming-apply.direct-material-not-exact-qualified-payload');
+              } else {
+                comparisonResult = await compareIncomingWorkspaceToLocal(runtime, index!.packagePath, local.root, workspaceId);
+              }
             } catch (error) {
               const detail = shortError(error);
               if (detail.startsWith('tiinex.source-frontier.compare-blocked:')) {
@@ -760,8 +790,16 @@ export async function applyIncomingWorkspaces(extensionPath: string, index: Inde
             const snapshotStarted = Date.now();
             // Read exact indexed bytes once for all materialized snapshots in
             // this operation; never use preview cache as mutation authority.
-            carrierSnapshot ??= await copyQualifiedIncomingSnapshot(index, path.join(scratch, 'qualified-carrier.zip'));
-            const snapshot = await materializeSnapshot(runtime, carrierSnapshot, workspace, scratch, ordinal++);
+            let snapshot: SnapshotMaterial;
+            if (direct) {
+              const root = await copyWorkspaceIntoNewChild(direct.choice.root,scratch,`direct-${ordinal++}`);
+              if (await workspaceImportMaterialIdentity(root) !== directIdentity) throw new Error('tiinex.incoming-apply.direct-source-changed');
+              const candidate = await qualifyWorkspaceRoot(runtime,root,workspaceId);
+              snapshot = {workspace,root,files:(await walkTree(root)).files,candidate};
+            } else {
+              carrierSnapshot ??= await copyQualifiedIncomingSnapshot(index!, path.join(scratch, 'qualified-carrier.zip'));
+              snapshot = await materializeSnapshot(runtime, carrierSnapshot, workspace, scratch, ordinal++);
+            }
             console.info(`Tiinex Incoming ${workspaceId} snapshot materialization and qualification: ${Date.now()-snapshotStarted} ms`);
             try {
               const planStarted = Date.now();
@@ -780,10 +818,10 @@ export async function applyIncomingWorkspaces(extensionPath: string, index: Inde
             return { affectedWorkspaceIds: [], conflictWorkspaceIds: [] };
           }
           const mutationScope = plans.map((plan) => `• ${plan.label}: ${plan.local.root}`).join('\n');
-          const requiresFinalConfirm = plans.some((plan) => plan.strategy === 'merge');
+          const requiresFinalConfirm = plans.some((plan) => plan.strategy === 'merge') || Boolean(direct);
           if (requiresFinalConfirm) {
             const confirmed = await vscode.window.showWarningMessage(
-              `Execute Incoming plan?\n\n${planSummary(plans)}\n\nMutation scope:\n${mutationScope}\n\nSafety: only these Workspace roots can change. .git is never replaced; ignored paths and symlinks are protected. Local Git state is re-checked after confirmation before mutation. Dirty work can only be preserved, stashed, or committed here — this flow never resets/cleans it. Nothing above has mutated local source.${plans.length > 1 ? '\n\nMulti-repo note: execution is guarded per repository but is not a cross-repository atomic transaction.' : ''}`,
+              `Execute Incoming plan?\n\n${planSummary(plans)}\n\nMutation scope:\n${mutationScope}\n\nSafety: only these Workspace roots can change. .git is never replaced; ignored paths and symlinks are protected. Local Git state is re-checked after confirmation before mutation. Dirty work follows the explicitly selected disposition in this plan. Replace removes non-ignored local-only files. Nothing above has mutated local source.${plans.length > 1 ? '\n\nMulti-repo note: execution is guarded per repository but is not a cross-repository atomic transaction.' : ''}`,
               { modal: true },
               'Execute Plan',
               'Cancel'
@@ -795,13 +833,12 @@ export async function applyIncomingWorkspaces(extensionPath: string, index: Inde
           // A Review Plan can remain open while the Discovery file is copied,
           // touched or replaced. Recheck its qualified SHA-256 immediately
           // before any local workspace mutation, independent of mtime alone.
-          const carrierSource = await incomingSourceStatus(index, { verifyBytes: true });
-          if (carrierSource !== 'current') throw new Error(`tiinex.incoming-apply.source-${carrierSource}:${incomingSourceUnavailableMessage(carrierSource)}`);
-          try {
-            await vscode.commands.executeCommand('workbench.view.explorer');
-            for (const plan of plans) await vscode.commands.executeCommand('revealInExplorer', vscode.Uri.file(plan.local.root));
-          } catch {
-            // Explorer reveal is best effort and must not block a checked mutation.
+          if (direct) {
+            await direct.verifySource?.();
+            if (await workspaceImportMaterialIdentity(direct.choice.root) !== directIdentity) throw new Error('tiinex.incoming-apply.direct-source-changed-after-review');
+          } else {
+            const carrierSource = await incomingSourceStatus(index!, { verifyBytes: true });
+            if (carrierSource !== 'current') throw new Error(`tiinex.incoming-apply.source-${carrierSource}:${incomingSourceUnavailableMessage(carrierSource)}`);
           }
           const affectedWorkspaceIds: string[] = [];
           const conflictWorkspaceIds: string[] = [];
@@ -812,11 +849,20 @@ export async function applyIncomingWorkspaces(extensionPath: string, index: Inde
           if (operationStagePolicy === 'yes') {
             postStageBatchId = await vscode.commands.executeCommand<string>('tiinex.git.beginPostStageBatch', operationRoots);
           }
+          const swapTab = vscode.workspace.getConfiguration('tiinex').get<boolean>('incoming.swapTabDuringReplace', true);
+          let swapped = false;
           try {
             for (const plan of plans) {
               progress.report({ message: `${plan.strategy === 'merge' ? 'Merging' : 'Replacing'} ${plan.label}...` });
               const executeStarted = Date.now();
-              const result = await executePlan(plan, scratch);
+              const result = await executePlan(plan, scratch, async () => {
+                if (!swapTab || swapped) return;
+                try {
+                  await vscode.commands.executeCommand('workbench.view.explorer');
+                  swapped = true;
+                  await vscode.commands.executeCommand('revealInExplorer', vscode.Uri.file(plan.local.root));
+                } catch { /* View navigation must not block a qualified Replace. */ }
+              });
               console.info(`Tiinex Incoming ${plan.workspaceId} apply: ${Date.now()-executeStarted} ms`);
               const stageStarted = Date.now();
               if (await applyIncomingStagePolicy(plan, result)) stagedRoots.push(plan.local.root);
@@ -828,7 +874,7 @@ export async function applyIncomingWorkspaces(extensionPath: string, index: Inde
                 conflictWorkspaceIds.push(plan.workspaceId);
                 if (result.nativeConflictPaths.length) conflictDetails.push(`${plan.label}: native Git conflict · ${result.nativeConflictPaths.join(', ')}`);
                 if (result.textConflictPaths.length) conflictDetails.push(`${plan.label}: text conflict markers + Git unmerged stages · ${result.textConflictPaths.join(', ')}`);
-                if (result.binaryConflictPaths.length) conflictDetails.push(`${plan.label}: binary/non-text conflict; local working bytes retained, Incoming side retained as Git stage 3 and in ${path.basename(index.packagePath)} · ${result.binaryConflictPaths.join(', ')}`);
+                if (result.binaryConflictPaths.length) conflictDetails.push(`${plan.label}: binary/non-text conflict; local working bytes retained, Incoming side retained as Git stage 3 and in ${path.basename(index?.packagePath || direct!.choice.root)} · ${result.binaryConflictPaths.join(', ')}`);
                 await vscode.commands.executeCommand('workbench.view.scm');
               }
             }
@@ -837,7 +883,16 @@ export async function applyIncomingWorkspaces(extensionPath: string, index: Inde
               postStageBatchId = undefined;
             }
           } finally {
-            if (postStageBatchId) await vscode.commands.executeCommand('tiinex.git.cancelPostStageBatch', postStageBatchId);
+            try {
+              if (postStageBatchId) await vscode.commands.executeCommand('tiinex.git.cancelPostStageBatch', postStageBatchId);
+            } finally {
+              if (swapped && !conflictWorkspaceIds.length) {
+                // Let the workbench catch up before restoring the Tiinex view.
+                await new Promise<void>(resolve => setTimeout(resolve, 2000));
+                try { await vscode.commands.executeCommand('workbench.view.extension.tiinex'); }
+                catch { /* View navigation is best effort. */ }
+              }
+            }
           }
           if (conflictWorkspaceIds.length) {
             await vscode.window.showWarningMessage(

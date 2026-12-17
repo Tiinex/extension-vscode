@@ -1,0 +1,11 @@
+const fs=require('node:fs');const assert=require('node:assert/strict');const {projectStagedValidation}=require('./vscode/dist/tiinex/bootstrap.js');
+const root=__dirname;const runtime={root:root+'/core',entrypoint:root+'/core/tools/tiinex-portable.mjs',nodeExecutable:process.execPath,contentRoots:[root+'/native',root+'/interop-openai'],dispose:async()=>{}};
+const [known]=JSON.parse(fs.readFileSync('/tmp/collector-work/parent-reads.json','utf8'));
+(async()=>{for(const name of ['core','vscode']){
+ const paths=JSON.parse(fs.readFileSync(`${root}/${name}-staged-delta.json`)).stagedPaths;
+ let asked=[];const verified=await projectStagedValidation(runtime,root+'/'+name,paths,undefined,async target=>{asked.push(target);return target===known.target?known:null});
+ const missing=await projectStagedValidation(runtime,root+'/'+name,paths,undefined,async()=>null);
+ const wrong=await projectStagedValidation(runtime,root+'/'+name,paths,undefined,async target=>target===known.target?{...known,sha256:'0'.repeat(64)}:null);
+ console.log(JSON.stringify({workspace:name,paths:paths.length,requested:asked,verified:{state:verified.state,count:verified.blockingFindingCount,findings:verified.findings},missing:{state:missing.state,count:missing.blockingFindingCount},wrong:{state:wrong.state,count:wrong.blockingFindingCount}},null,2));
+ assert.equal(verified.state,'clean');assert.equal(verified.blockingFindingCount,0);assert.equal(missing.state,'blocked');assert.equal(wrong.state,'blocked');assert.deepEqual(asked,[known.target]);
+}})().catch(e=>{console.error(e);process.exitCode=1;});

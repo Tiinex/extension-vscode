@@ -1,0 +1,2 @@
+Tiinex Workspace Discovery skipped fake: Error: tiinex.workspace-discovery.workspace-unqualified-or-ambiguous
+PASS actual directory and ZIP independently qualified; malformed descriptor directory and bogus.workspace.zip excluded

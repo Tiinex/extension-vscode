@@ -1,11 +1,12 @@
+import { conversationLeaves, nearestConversationCarrier } from './core/conversationContinuation';
 import path from 'node:path';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { FSWatcher, watch } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, rm, stat } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat } from 'node:fs/promises';
 import * as vscode from 'vscode';
 import { preferredNodeExecutable } from './host/nodeExecutable';
-import { indexCarrierPackage, indexLocalWorkspace, indexLocalWorkspaceFiles, discoveryPackages, IndexedCarrierPackage, IndexedWorkspaceFile } from './carrierIndex';
+import { bindQualifiedCarrierWorkspaces, indexCarrierPackage, indexLocalWorkspace, indexLocalWorkspaceFiles, discoveryPackages, IndexedCarrierPackage, IndexedWorkspaceFile } from './carrierIndex';
 import { alphabeticalWorkspaceIds, artifactFeedTime, artifactsByModifiedNewest, artifactsForLineageMode, IndexedArtifact, leafArtifactPathSet, logicalGroupForArtifact, normalizePath, schemaDisplayLabel, TreeLineageMode, TreeProjectionMode } from './core/artifactTree';
 import { preferredRepositoryParent } from './core/receiveUx';
 import { qualifiedRoutes, QualifiedRouteReceipt, receivedHandoffContext, receivedGroundingProjection } from './core/receivedHandoff';
@@ -31,7 +32,7 @@ import { existingCarrierFilenames } from './host/carrierPublish';
 import { inspectDirtyWorkspaces, resetDirtyWorkspaces, stageAllWorkspaces } from './commit';
 import { extractZipFile, readExactZipEntryFromFile, withZipFile, withZipEntryFile, sha256File } from './host/zip';
 import { ArtifactAuthoringSubmission, openArtifactAuthoringPanel } from './artifactAuthoringPanel';
-import { sameRepositoryRoot } from './core/repositoryPath';
+import { sameRepositoryRoot, repositoryContainsPath } from './core/repositoryPath';
 import { localArtifactReference } from './core/artifactReferencePicker';
 import { attachFileToOpenForm } from './vscode/attachFileToForm';
 import { moveArtifactFromExplorer } from './vscode/lineageMaintenance';
@@ -52,9 +53,16 @@ import { configureExtensionHostAcceptance, extensionHostAcceptanceEnabled, exten
 import { pickOperatorParty, resolveOperatorParty, ResolvedOperatorParty } from './operatorParty';
 import { incomingRestorationEntries } from './vscode/incomingRestoreEntries';
 import { IncomingReviewScheduler } from './vscode/incomingReviewScheduler';
-import { blockedCarrierHasNewSource } from './core/incomingAutoRetry';
+import { blockedCarrierHasNewSource, qualifyIncomingWithGrace } from './core/incomingAutoRetry';
+import { latestPackageNames, packageDisplayName, sameCarrierPrefix, carrierDownloadName } from './core/carrierFilename';
 import { pickIncomingWorkspaces } from './vscode/incomingWorkspacePicker';
 import { showTransportCompletionTab } from './vscode/transportCompletionPresentation';
+import { roleAllowsAssignment } from './core/roleAssignment';
+import { latestToIncomingPolicy, hasQualifiedOperatorHandoff } from './core/autoIncoming';
+import { WorkspaceDiscoveryTree, WorkspaceDiscoveryNode, WorkspaceDiscoveryRow, WorkspaceDiscoveryInspection } from './vscode/workspaceDiscoveryTree';
+import { applyWorkspaceImportMerge, copyWorkspaceIntoNewChild, planWorkspaceImportMerge, workspaceImportChildName } from './host/workspaceImport';
+import { packStandaloneWorkspaces, qualifiedStandaloneWorkspaces, qualifyStandaloneRoot } from './vscode/standaloneWorkspaceIntake';
+import { standaloneWorkspaceCandidate, StandaloneWorkspaceCandidate, PreparedStandaloneWorkspace, withStandaloneWorkspaceRoots, verifyStandaloneArchiveCarrier } from './host/workspaceDiscovery';
 
 export type OperatorSection = 'discovery' | 'incoming' | 'outgoing';
 
@@ -100,6 +108,9 @@ interface OutgoingWorkspace {
   source: 'local' | 'incoming';
   sourceKey: string;
   sourceLabel: string;
+  // Direct Incoming roots use existing local mechanics without being mounted.
+  standaloneSource?: string;
+  standaloneKind?: 'directory' | 'archive';
   packagePath?: string;
   archivePath?: string;
   payloadIncluded: boolean;
@@ -166,6 +177,7 @@ interface OutgoingState {
   workspaces: OutgoingWorkspace[];
   drafts: OutgoingDraft[];
   packageMajorReason: string;
+  conversationParent?: { workspaceId: string; sourceKey: string; path: string; digest: string };
   lastBuilt?: { outputPath: string; routes: PackageRouteRouting[] };
 }
 
@@ -390,6 +402,7 @@ interface MaterialSourceSnapshot {
 
 class MaterialProvider implements vscode.TextDocumentContentProvider, vscode.DocumentLinkProvider, vscode.Disposable {
   private readonly sources = new Map<string, MaterialSourceSnapshot>();
+  private readonly standaloneSources = new Map<string, { root: string; workspaceId: string; availableTargets: Set<string> }>();
   private disposed = false;
 
   async uriFor(index: IndexedCarrierPackage, workspaceId: string, filePath: string): Promise<vscode.Uri> {
@@ -397,8 +410,30 @@ class MaterialProvider implements vscode.TextDocumentContentProvider, vscode.Doc
     return this.targetUri(source.key, workspaceId || MATERIAL_CARRIER_SCOPE, filePath);
   }
 
+  async uriForStandalone(root: string, workspaceId: string, filePath: string): Promise<vscode.Uri> {
+    if (this.disposed) throw new Error('tiinex.material.source-unavailable');
+    const key = `workspace-${createHash('sha256').update(root).digest('hex')}`;
+    if (!this.standaloneSources.has(key)) {
+      const availableTargets = new Set((await indexLocalWorkspaceFiles(root)).filter(file=>!file.directory).map(file=>materialTargetKey(workspaceId,file.path)));
+      if (this.disposed) throw new Error('tiinex.material.source-unavailable');
+      this.standaloneSources.set(key,{root,workspaceId,availableTargets});
+    }
+    return this.targetUri(key,workspaceId,filePath);
+  }
+
+  forgetStandalone(root: string): void { this.standaloneSources.delete(`workspace-${createHash('sha256').update(root).digest('hex')}`); }
+
   async provideTextDocumentContent(uri: vscode.Uri): Promise<string> {
     const target = this.parseUri(uri);
+    const standalone = this.standaloneSources.get(target.sourceKey);
+    if (standalone) {
+      if (target.workspaceId !== standalone.workspaceId || !standalone.availableTargets.has(materialTargetKey(target.workspaceId,target.path))) throw new Error('tiinex.material.target-unavailable');
+      const root = await realpath(standalone.root);
+      const targetFile = await realpath(safeTarget(root,target.path));
+      const relative = path.relative(root,targetFile);
+      if (!relative || path.isAbsolute(relative) || relative === '..' || relative.startsWith(`..${path.sep}`)) throw new Error('tiinex.material.target-unavailable');
+      return readFile(targetFile,'utf8');
+    }
     const source = this.sources.get(target.sourceKey);
     if (!source) throw new Error(`tiinex.material.source-unavailable:${target.sourceKey}`);
     if (target.workspaceId === MATERIAL_CARRIER_SCOPE) {
@@ -422,7 +457,7 @@ class MaterialProvider implements vscode.TextDocumentContentProvider, vscode.Doc
       } else if (resolved.kind === 'fragment') {
         target = document.uri.with({ fragment: resolved.fragment || '' });
       } else if ((resolved.kind === 'relative' || resolved.kind === 'workspace') && resolved.workspaceId && resolved.path) {
-        const source = this.sources.get(current.sourceKey);
+        const source = this.sources.get(current.sourceKey) || this.standaloneSources.get(current.sourceKey);
         if (source && artifactReferenceAvailable(resolved, source.availableTargets)) {
           target = this.targetUri(current.sourceKey, resolved.workspaceId, resolved.path, resolved.fragment || '');
         }
@@ -434,7 +469,7 @@ class MaterialProvider implements vscode.TextDocumentContentProvider, vscode.Doc
     return links;
   }
 
-  dispose(): void { this.disposed = true; for (const source of this.sources.values()) void rm(source.scratch, { recursive: true, force: true }).catch(error => console.warn('Tiinex preview scratch cleanup failed', error)); this.sources.clear(); }
+  dispose(): void { this.disposed = true; for (const source of this.sources.values()) void rm(source.scratch, { recursive: true, force: true }).catch(error => console.warn('Tiinex preview scratch cleanup failed', error)); this.sources.clear(); this.standaloneSources.clear(); }
 
   private async source(index: IndexedCarrierPackage): Promise<MaterialSourceSnapshot> {
     const resolved = path.resolve(index.packagePath);
@@ -520,6 +555,11 @@ class LocalArtifactLinkProvider implements vscode.DocumentLinkProvider {
 
 export class TiinexOperatorTrees implements vscode.Disposable {
   private readonly discoveryProvider = new SectionProvider(this, 'discovery');
+  private readonly workspaceDiscoveryQualificationCache = new Map<string,string>();
+  private readonly workspaceDiscoveryProvider = new WorkspaceDiscoveryTree(() => this.workspaceDiscoveryFolder(), folder => qualifiedStandaloneWorkspaces(this.extensionPath, folder, this.workspaceDiscoveryQualificationCache), () => this.workspaceDiscoveryDisplayOptions(), candidate => this.inspectDiscoveredWorkspace(candidate), (candidate, inspection, parent) => this.projectDiscoveredWorkspace(candidate, inspection, parent));
+  private readonly workspaceDiscoveryView: vscode.TreeView<WorkspaceDiscoveryRow>;
+  private standaloneWorkspaceBusy = false;
+  private readonly standaloneIncoming = new Map<string, { candidate: StandaloneWorkspaceCandidate; choice: PackageWorkspaceChoice; scratch: string; archiveFiles?: PreparedStandaloneWorkspace['archiveFiles'] }>();
   private readonly incomingProvider = new SectionProvider(this, 'incoming');
   private readonly outgoingProvider = new SectionProvider(this, 'outgoing');
   private readonly transportProvider = new TransportProvider(this);
@@ -532,6 +572,8 @@ export class TiinexOperatorTrees implements vscode.Disposable {
   private readonly transportView: vscode.TreeView<TransportNode>;
   private watcher: FSWatcher | null = null;
   private watcherTimer: NodeJS.Timeout | null = null;
+  private workspaceWatcher: vscode.FileSystemWatcher[] = [];
+  private workspaceWatcherTimer: NodeJS.Timeout | null = null;
   private discovered: Array<{ path: string; filename: string; mtimeMs: number; bytes: number }> = [];
   private readonly carrierCache = new Map<string, IndexedCarrierPackage>();
   private readonly deltaCache = new Map<string, Promise<PackageDeltaView>>();
@@ -543,6 +585,7 @@ export class TiinexOperatorTrees implements vscode.Disposable {
     outgoing: new Map()
   };
   private incoming: IncomingState[] = [];
+  private readonly outgoingRetainedCarriers = new Map<string, IncomingState>();
   private readonly incomingPending = new Map<string, IncomingPendingState>();
   private incomingRestoreEpoch = 0;
   private readonly incomingReviewScheduler = new IncomingReviewScheduler();
@@ -572,10 +615,11 @@ export class TiinexOperatorTrees implements vscode.Disposable {
   constructor(private readonly context: vscode.ExtensionContext, private readonly extensionPath: string) {
     this.localArtifactLinkProvider = new LocalArtifactLinkProvider(extensionPath);
     this.discoveryView = vscode.window.createTreeView('tiinex.discovery', { treeDataProvider: this.discoveryProvider, showCollapseAll: true });
+    this.workspaceDiscoveryView = vscode.window.createTreeView('tiinex.discoveryWorkspaces', { treeDataProvider: this.workspaceDiscoveryProvider, canSelectMany: true, showCollapseAll: true });
     this.incomingView = vscode.window.createTreeView('tiinex.incoming', { treeDataProvider: this.incomingProvider, showCollapseAll: true });
     this.outgoingView = vscode.window.createTreeView('tiinex.outgoing', { treeDataProvider: this.outgoingProvider, showCollapseAll: true });
     this.transportView = vscode.window.createTreeView('tiinex.transport', { treeDataProvider: this.transportProvider, showCollapseAll: true });
-    context.subscriptions.push(this.discoveryView, this.incomingView, this.outgoingView, this.transportView, this.discoveryProvider, this.incomingProvider, this.outgoingProvider, this.transportProvider, this.previewProvider, this.materialProvider);
+    context.subscriptions.push(this.workspaceDiscoveryView, this.workspaceDiscoveryProvider, this.discoveryView, this.incomingView, this.outgoingView, this.transportView, this.discoveryProvider, this.incomingProvider, this.outgoingProvider, this.transportProvider, this.previewProvider, this.materialProvider);
     context.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider('tiinex-preview', this.previewProvider));
     context.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider(MATERIAL_SCHEME, this.materialProvider));
     context.subscriptions.push(vscode.languages.registerDocumentLinkProvider({ scheme: MATERIAL_SCHEME }, this.materialProvider));
@@ -586,8 +630,9 @@ export class TiinexOperatorTrees implements vscode.Disposable {
     }));
     context.subscriptions.push(vscode.workspace.onDidChangeConfiguration((event: { affectsConfiguration(value: string): boolean }) => {
       if (event.affectsConfiguration('tiinex.discovery')) void this.restartDiscovery();
+      if (event.affectsConfiguration('tiinex.workspaceDiscovery')) this.restartWorkspaceDiscovery();
     }));
-    context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => this.invalidateSemanticDiscovery()));
+    context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(() => { this.invalidateSemanticDiscovery(); this.incomingProvider.refresh(); this.workspaceDiscoveryProvider.refresh(); }));
     context.subscriptions.push(vscode.workspace.onDidCreateFiles((event: { files: readonly vscode.Uri[] }) => { if (event.files.some((uri) => this.isTopicsUri(uri))) this.invalidateSemanticDiscovery(); }));
     context.subscriptions.push(vscode.workspace.onDidDeleteFiles((event: { files: readonly vscode.Uri[] }) => { if (event.files.some((uri) => this.isTopicsUri(uri))) this.invalidateSemanticDiscovery(); }));
     context.subscriptions.push(vscode.workspace.onDidRenameFiles((event: { files: readonly { oldUri: vscode.Uri; newUri: vscode.Uri }[] }) => { if (event.files.some((item) => this.isTopicsUri(item.oldUri) || this.isTopicsUri(item.newUri))) this.invalidateSemanticDiscovery(); }));
@@ -602,6 +647,7 @@ export class TiinexOperatorTrees implements vscode.Disposable {
   }
 
   private invalidateSemanticDiscovery(): void {
+    this.workspaceDiscoveryQualificationCache.clear();
     clearPackageBuilderDiscoveryCache();
     clearArtifactAuthoringCaches();
     this.localWorkspaceChoicesCache = null;
@@ -610,6 +656,12 @@ export class TiinexOperatorTrees implements vscode.Disposable {
 
   async start(): Promise<void> {
     await this.ensureTreePreferenceDefaults();
+    // Clear the existing qualified Workspace rows once at startup, using the
+    // same dismissal semantics as the manual Clear action. No source mutation.
+    const autoClear = this.shouldAutoClearDiscovery();
+    this.discoveryCutoffMs = autoClear ? Date.now() : 0;
+    if (autoClear) await this.clearWorkspaceDiscovery();
+    this.restartWorkspaceDiscovery();
     // Start the reusable Core-qualified Workspace projection before restoring
     // stored carriers, which may perform slow independent Core orientation.
     // This overlaps independent read-only work but does not skip qualification.
@@ -623,7 +675,6 @@ export class TiinexOperatorTrees implements vscode.Disposable {
     void this.restoreIncomingQueue().catch((error) => {
       console.error('Tiinex Incoming startup restore blocked:', shortMessage(error));
     });
-    this.discoveryCutoffMs = this.shouldAutoClearDiscovery() ? Date.now() : 0;
     await this.refreshDiscovery(false, false);
     this.discoveryStartupLatestIdentity = discoveryIdentity(this.discovered[0]);
     await this.restartDiscovery();
@@ -869,7 +920,10 @@ export class TiinexOperatorTrees implements vscode.Disposable {
   dispose(): void {
     this.incomingRestoreEpoch += 1;
     this.stopWatcher();
+    this.stopWorkspaceWatcher();
     this.authoringPanels.clear();
+    for (const item of this.standaloneIncoming.values()) if (item.scratch) void rm(item.scratch,{recursive:true,force:true}).catch(error=>console.warn(error));
+    this.standaloneIncoming.clear();
   }
 
   async transportChildren(node?: TransportNode): Promise<TransportNode[]> {
@@ -911,6 +965,19 @@ export class TiinexOperatorTrees implements vscode.Disposable {
     const register = (id: string, fn: (...args: any[]) => any) => this.context.subscriptions.push(vscode.commands.registerCommand(id, fn));
     register('tiinex.operator.pickParty', () => this.pickOperatorParty());
     register('tiinex.discovery.selectFolder', () => this.selectDiscoveryFolder());
+    register('tiinex.discoveryWorkspaces.selectFolder', () => this.selectWorkspaceDiscoveryFolder());
+    register('tiinex.discoveryWorkspaces.refresh', () => this.refreshWorkspaceDiscovery());
+    register('tiinex.discoveryWorkspaces.displayOptions', () => this.showWorkspaceDiscoveryDisplayOptions());
+    register('tiinex.discoveryWorkspaces.clear', () => this.clearWorkspaceDiscovery());
+    register('tiinex.discoveryWorkspaces.pack', (node?: WorkspaceDiscoveryRow) => this.packDiscoveredWorkspaces(node instanceof WorkspaceDiscoveryNode ? node : undefined));
+    register('tiinex.discoveryWorkspaces.close', async (node?: WorkspaceDiscoveryRow) => {
+      if (!(node instanceof WorkspaceDiscoveryNode)) return;
+      try { await this.workspaceDiscoveryProvider.close(node); }
+      catch (error) { await vscode.window.showWarningMessage(`Tiinex could not close Workspace Discovery row: ${shortMessage(error)}`); }
+    });
+    register('tiinex.discoveryWorkspaces.setIncoming', (node?: WorkspaceDiscoveryRow) => node instanceof WorkspaceDiscoveryNode && !node.projection ? this.receiveStandaloneWorkspace(node.candidate) : undefined);
+    register('tiinex.discoveryWorkspaces.preview', (candidate: StandaloneWorkspaceCandidate, filePath: string) => this.previewDiscoveredWorkspace(candidate, filePath));
+    register('tiinex.incoming.receiveWorkspace', () => this.receiveStandaloneWorkspace());
     register('tiinex.discovery.clear', () => this.clearDiscovery());
     register('tiinex.discovery.close', (node?: OperatorNode) => this.closeDiscovery(node?.data.packagePath || ''));
     register('tiinex.discovery.refresh', () => this.refreshDiscovery(true));
@@ -921,6 +988,9 @@ export class TiinexOperatorTrees implements vscode.Disposable {
     register('tiinex.discovery.setIncoming', (node?: OperatorNode) => this.setIncoming(node?.data.packagePath || ''));
     register('tiinex.incoming.refresh', () => this.refreshIncoming());
     register('tiinex.incoming.groundHandoff', (node?: OperatorNode) => this.groundIncomingHandoff(node));
+    register('tiinex.incoming.openWorkspaceFolder', (node?: OperatorNode) => this.openIncomingWorkspaceFolder(node));
+    register('tiinex.incoming.importWorkspace', (node?: OperatorNode) => this.importIncomingWorkspace(node));
+    register('tiinex.incoming.convertWorkspace', (node?: OperatorNode) => this.convertConversationWorkspace(node));
     register('tiinex.incoming.close', (node?: OperatorNode) => this.closeIncoming(node?.data.packagePath || ''));
     register('tiinex.incoming.displayOptions', () => this.showDisplayOptions('incoming'));
     register('tiinex.incoming.toggleProjection', () => this.toggleProjection('incoming'));
@@ -949,7 +1019,7 @@ export class TiinexOperatorTrees implements vscode.Disposable {
     register('tiinex.outgoing.displayOptions', () => this.showDisplayOptions('outgoing'));
     register('tiinex.outgoing.toggleProjection', () => this.toggleProjection('outgoing'));
     register('tiinex.outgoing.toggleLineage', () => this.toggleLineage('outgoing'));
-    register('tiinex.outgoing.newHandoff', (node?: OperatorNode) => this.newOutgoingHandoff(node?.data.workspaceId || ''));
+    register('tiinex.outgoing.newHandoff', (node?: OperatorNode) => node?.data.section === 'incoming' ? this.newStandaloneHandoff(node) : this.newOutgoingHandoff(node?.data.workspaceId || ''));
     register('tiinex.outgoing.newHandoffFromArtifact', (node?: OperatorNode) => this.newOutgoingHandoffFromArtifact(node));
     register('tiinex.outgoing.previewDraft', (node?: OperatorNode) => this.previewDraft(node?.data.draftId || ''));
     register('tiinex.outgoing.writeDraft', (node?: OperatorNode) => this.writeDraft(node?.data.draftId || ''));
@@ -1673,10 +1743,16 @@ export class TiinexOperatorTrees implements vscode.Disposable {
         workspaceId: candidate.workspaceId,
         path: candidate.artifactPath,
         root: candidate.sourceKind === 'local' ? candidate.sourceCoordinate : '',
-        sourceKind: candidate.sourceKind
+        sourceKind: candidate.sourceKind,
+        assignmentQualification: candidate.assignmentQualification,
+        assignmentModes: candidate.assignmentModes
       }));
 
-      const primaryRoleGroups = groupPartyReferenceCandidates(candidates, roleWorkspaces);
+      // Core's Role catalogue exposes readable material, not automatic holder
+      // authority. New runtimes also project the canonical assignment modes.
+      // An older runtime's missing projection is left to final Core validation.
+      const primaryCandidates = candidates.filter(candidate => roleAllowsAssignment(candidate, 'explicit-session'));
+      const primaryRoleGroups = groupPartyReferenceCandidates(primaryCandidates, roleWorkspaces);
       const primaryItems: Array<vscode.QuickPickItem & { candidate: typeof candidates[number] | null }> = [
         { label: 'None', description: 'No Session Role binding', candidate: null }
       ];
@@ -1733,10 +1809,14 @@ export class TiinexOperatorTrees implements vscode.Disposable {
       // whether the operator personally exercises one selected Role; never
       // infer that from the number of participants or the VS Code account.
       let operatorParticipantKey = '';
-      if (selectedParticipants.length) {
+      const operatorAssignable = selectedParticipants.filter(participant => {
+        const candidate = candidates.find(item => roleCandidateKey(item) === roleCandidateKey(participant));
+        return candidate && roleAllowsAssignment(candidate, 'explicit-participation');
+      });
+      if (operatorAssignable.length) {
         const operatorChoices: Array<vscode.QuickPickItem & { roleKey: string }> = [
           { label: 'None — context only', description: 'Do not assign a participant Role to the chat operator', roleKey: '' },
-          ...selectedParticipants.map((participant) => ({ label: participant.label, description: 'I personally participate as this Role in the receiving chat', roleKey: roleCandidateKey(participant) }))
+          ...operatorAssignable.map((participant) => ({ label: participant.label, description: 'I personally participate as this Role in the receiving chat', roleKey: roleCandidateKey(participant) }))
         ];
         const operatorChoice = await vscode.window.showQuickPick(operatorChoices, {
           title: 'Guided Entry · Chat operator participation',
@@ -1811,6 +1891,9 @@ export class TiinexOperatorTrees implements vscode.Disposable {
   private lineage(section: OperatorSection): TreeLineageMode { return this.context.workspaceState.get<TreeLineageMode>(`tiinex.tree.${section}.lineage`, 'lineage'); }
   private delta(section: OperatorSection): boolean { return section !== 'outgoing' && this.context.workspaceState.get<boolean>(`tiinex.tree.${section}.delta`, false); }
 
+  private latestPackagesOnly(): boolean { return this.context.workspaceState.get<boolean>('tiinex.tree.discovery.latestPackagesOnly', false); }
+  private hidePackageSuffix(): boolean { return this.context.workspaceState.get<boolean>('tiinex.tree.discovery.hidePackageSuffix', false); }
+
   private async ensureTreePreferenceDefaults(): Promise<void> {
     const version = this.context.workspaceState.get<number>('tiinex.tree.preferenceVersion', 0);
     if (version >= 2) return;
@@ -1830,7 +1913,7 @@ export class TiinexOperatorTrees implements vscode.Disposable {
   }
 
   private async showDisplayOptions(section: OperatorSection): Promise<void> {
-    type DisplayOption = vscode.QuickPickItem & { key: 'files' | 'lineage' | 'delta' };
+    type DisplayOption = vscode.QuickPickItem & { key: 'files' | 'lineage' | 'delta' | 'latestPackages' | 'hidePackageSuffix' };
     const currentFiles = this.projection(section) === 'files';
     const currentLineage = this.lineage(section) === 'lineage';
     const currentDelta = this.delta(section);
@@ -1839,8 +1922,12 @@ export class TiinexOperatorTrees implements vscode.Disposable {
       { key: 'lineage', label: '$(references) Full lineage', description: currentLineage ? 'On' : 'Off', detail: 'Unchecked shows lineage leaves only.', picked: currentLineage }
     ];
     if (section !== 'outgoing') items.push({ key: 'delta', label: '$(diff) Delta only', description: currentDelta ? 'On' : 'Off', detail: 'Unchecked shows every qualified carried Workspace/artifact.', picked: currentDelta });
+    if (section === 'discovery') items.push(
+      { key: 'latestPackages', label: '$(filter) Latest packages only', description: this.latestPackagesOnly() ? 'On' : 'Off', detail: 'Show terminal carrier branches of the latest Major per filename prefix.', picked: this.latestPackagesOnly() },
+      { key: 'hidePackageSuffix', label: '$(symbol-file) Hide package suffix', description: this.hidePackageSuffix() ? 'On' : 'Off', detail: 'Hide .handoff-package.zip in display labels only.', picked: this.hidePackageSuffix() }
+    );
     const selected = await vscode.window.showQuickPick(items, {
-      title: `${section[0].toUpperCase()}${section.slice(1)} Display Options`,
+      title: `${section === 'discovery' ? 'Discovery: Packages' : section[0].toUpperCase() + section.slice(1)} Display Options`,
       placeHolder: 'Toggle view options, then press Enter',
       canPickMany: true,
       ignoreFocusOut: true
@@ -1854,6 +1941,10 @@ export class TiinexOperatorTrees implements vscode.Disposable {
     await this.context.workspaceState.update(`tiinex.tree.${section}.projection`, nextProjection);
     await this.context.workspaceState.update(`tiinex.tree.${section}.lineage`, nextLineage);
     if (section !== 'outgoing') await this.context.workspaceState.update(`tiinex.tree.${section}.delta`, nextDelta);
+    if (section === 'discovery') {
+      await this.context.workspaceState.update('tiinex.tree.discovery.latestPackagesOnly', enabled.has('latestPackages'));
+      await this.context.workspaceState.update('tiinex.tree.discovery.hidePackageSuffix', enabled.has('hidePackageSuffix'));
+    }
     if (deltaChanged) this.deltaCache.clear();
     this.refresh(section);
     await this.updateUiContexts();
@@ -1887,7 +1978,7 @@ export class TiinexOperatorTrees implements vscode.Disposable {
   }
 
   private async updateUiContexts(): Promise<void> {
-    const hasIncoming = this.incoming.length > 0 || this.incomingPending.size > 0;
+    const hasIncoming = this.incoming.length > 0 || this.incomingPending.size > 0 || this.standaloneIncoming.size > 0;
     const hasOutgoing = Boolean(this.outgoing);
     const canPackage = Boolean(this.outgoing && this.outgoing.workspaces.length && this.outgoing.drafts.some((item) => item.writtenPath && item.routeIncluded));
     const canBumpMajor = Boolean(this.outgoing && !this.outgoing.packageMajorReason);
@@ -1927,17 +2018,201 @@ export class TiinexOperatorTrees implements vscode.Disposable {
   }
 
   private async selectDiscoveryFolder(refresh = true): Promise<void> {
-    const selected = await vscode.window.showOpenDialog({ canSelectFiles: false, canSelectFolders: true, canSelectMany: false, title: 'Select Tiinex discovery folder' });
-    if (!selected?.length) {
-      this.discovered = [];
-      this.discoveryProvider.refresh();
-      await this.updateUiContexts();
-      return;
-    }
+    const selected = await vscode.window.showOpenDialog({ canSelectFiles: false, canSelectFolders: true, canSelectMany: false, title: 'Select Discovery: Packages folder', defaultUri: this.discoveryFolder() ? vscode.Uri.file(this.discoveryFolder()) : undefined });
+    if (!selected?.length) return;
     const before = this.discoveryFolder();
     await this.config().update('discovery.folder', selected[0].fsPath, vscode.ConfigurationTarget.Global);
     if (refresh && path.resolve(before || '.') === path.resolve(selected[0].fsPath)) await this.restartDiscovery();
     else await this.updateUiContexts();
+  }
+
+  private workspaceDiscoveryDisplayOptions(): { latestOnly: boolean; hideSuffix: boolean } {
+    return {
+      latestOnly: this.context.workspaceState.get<boolean>('tiinex.tree.discoveryWorkspaces.latestOnly', false),
+      hideSuffix: this.context.workspaceState.get<boolean>('tiinex.tree.discoveryWorkspaces.hideSuffix', false)
+    };
+  }
+
+  private async showWorkspaceDiscoveryDisplayOptions(): Promise<void> {
+    const current = this.workspaceDiscoveryDisplayOptions();
+    const selected = await vscode.window.showQuickPick([
+      { key: 'latestOnly', label: '$(filter) Latest Workspaces only', description: current.latestOnly ? 'On' : 'Off', detail: 'Show terminal branches of the latest Major per Workspace filename prefix.', picked: current.latestOnly },
+      { key: 'hideSuffix', label: '$(symbol-file) Hide ZIP suffix', description: current.hideSuffix ? 'On' : 'Off', detail: 'Hide .workspace.zip or .zip in archive labels only.', picked: current.hideSuffix }
+    ], { title: 'Discovery: Workspaces Display Options', placeHolder: 'Toggle view options, then press Enter', canPickMany: true, ignoreFocusOut: true });
+    if (!selected) return;
+    await this.context.workspaceState.update('tiinex.tree.discoveryWorkspaces.latestOnly', selected.some(item => item.key === 'latestOnly'));
+    await this.context.workspaceState.update('tiinex.tree.discoveryWorkspaces.hideSuffix', selected.some(item => item.key === 'hideSuffix'));
+    this.workspaceDiscoveryProvider.refresh();
+  }
+
+  private workspaceDiscoveryFolder(): string { return String(this.config().get('workspaceDiscovery.folder', '') || '').trim(); }
+
+  private refreshWorkspaceDiscovery(incremental = false): void {
+    if (!incremental) this.workspaceDiscoveryQualificationCache.clear();
+    const folder = this.workspaceDiscoveryFolder();
+    this.workspaceDiscoveryView.description = folder ? path.basename(folder) : '';
+    this.workspaceDiscoveryView.message = folder ? undefined : 'Select a folder to discover Workspaces.';
+    this.workspaceDiscoveryProvider.refresh();
+  }
+
+  private async clearWorkspaceDiscovery(): Promise<void> {
+    try { await this.workspaceDiscoveryProvider.clear(); }
+    catch (error) { await vscode.window.showWarningMessage(`Tiinex could not clear every Workspace Discovery row: ${shortMessage(error)}`); }
+  }
+
+  private stopWorkspaceWatcher(): void {
+    for (const watcher of this.workspaceWatcher) watcher.dispose();
+    this.workspaceWatcher = [];
+    if (this.workspaceWatcherTimer) clearTimeout(this.workspaceWatcherTimer);
+    this.workspaceWatcherTimer = null;
+  }
+
+  private restartWorkspaceDiscovery(): void {
+    this.stopWorkspaceWatcher();
+    this.refreshWorkspaceDiscovery();
+    const folder = this.workspaceDiscoveryFolder();
+    if (!folder || !this.config().get<boolean>('workspaceDiscovery.autoRefresh', true)) return;
+    try {
+      // Watch direct entries and their descriptor surfaces: a directory can
+      // arrive before its descriptor. No recursive project-file monitoring.
+      const refresh = () => {
+        if (this.workspaceWatcherTimer) clearTimeout(this.workspaceWatcherTimer);
+        this.workspaceWatcherTimer = setTimeout(() => this.refreshWorkspaceDiscovery(true), 700);
+      };
+      for (const pattern of ['*', '.topics/.workspaces/*.workspace.md', '*/.topics/.workspaces/*.workspace.md']) {
+        const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(folder), pattern));
+        this.workspaceWatcher.push(watcher);
+        watcher.onDidCreate(refresh); watcher.onDidChange(refresh); watcher.onDidDelete(refresh);
+      }
+      const nested = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(vscode.Uri.file(folder), '**/*'));
+      this.workspaceWatcher.push(nested);
+      const changed = (uri: vscode.Uri) => { if (this.workspaceDiscoveryProvider.affectsClosedDirectory(uri.fsPath)) refresh(); };
+      nested.onDidCreate(changed); nested.onDidChange(changed); nested.onDidDelete(changed);
+    } catch { this.stopWorkspaceWatcher(); }
+  }
+
+  private async selectWorkspaceDiscoveryFolder(): Promise<void> {
+    const current = this.workspaceDiscoveryFolder();
+    const selected = await vscode.window.showOpenDialog({ canSelectFiles: false, canSelectFolders: true, canSelectMany: false,
+      title: 'Select Discovery: Workspaces folder', defaultUri: current ? vscode.Uri.file(current) : undefined });
+    if (!selected?.length) return;
+    await this.config().update('workspaceDiscovery.folder', selected[0].fsPath, vscode.ConfigurationTarget.Global);
+    if (current === selected[0].fsPath) this.restartWorkspaceDiscovery();
+  }
+
+  private async inspectDiscoveredWorkspace(candidate: StandaloneWorkspaceCandidate): Promise<WorkspaceDiscoveryInspection> {
+    return withStandaloneWorkspaceRoots([candidate], async ([source]) => {
+      const runtime = await prepareHostCoreRuntime(this.extensionPath, (vscode.workspace.workspaceFolders || []).map(folder => folder.uri.fsPath));
+      try {
+        const choice = await qualifyStandaloneRoot(runtime, source.root);
+        const indexed = await indexLocalWorkspace(source.root, choice.workspaceId);
+        return { workspaceId: choice.workspaceId, artifacts: indexed.artifacts, files: await indexLocalWorkspaceFiles(source.root) };
+      } finally { await runtime.dispose(); }
+    });
+  }
+
+  private projectDiscoveredWorkspace(candidate: StandaloneWorkspaceCandidate, inspection: WorkspaceDiscoveryInspection, parent?: vscode.TreeItem): vscode.TreeItem[] {
+    const { workspaceId, artifacts, files } = inspection;
+    const source = candidate.source;
+    if (!parent) return [
+      ...(artifacts.length ? [logicalWorkspaceGroupNode('discovery', workspaceId, source, 'feed', 'Feed')] : []),
+      logicalWorkspaceGroupNode('discovery', workspaceId, source, 'files', 'Files'),
+      ...(artifacts.length ? [logicalWorkspaceGroupNode('discovery', workspaceId, source, 'lineage', 'Lineage')] : [])
+    ];
+    if (!(parent instanceof OperatorNode)) return [];
+    const group = parseLogicalWorkspaceGroup(parent.data.groupName || '');
+    const prefix = parent.data.pathPrefix || '';
+    let rows: OperatorNode[] = [];
+    if (group?.kind === 'files' || prefix.startsWith('logical-files:')) rows = workspaceFileTreeChildren('discovery', workspaceId, files, prefix.slice('logical-files:'.length), source);
+    else if (group?.kind === 'lineage' || prefix.startsWith('logical-lineage:')) rows = logicalLineageChildren('discovery', workspaceId, artifacts, prefix.slice('logical-lineage:'.length), source);
+    else if (group?.kind === 'feed') rows = artifactsByModifiedNewest(artifacts).map(artifact => feedArtifactNode('discovery', artifact, source));
+    // These are inspection rows, never carrier routes or authoring actions.
+    for (const row of rows) {
+      const file = row.data.artifact?.path || row.data.filePath;
+      if (row.data.kind === 'artifact') row.collapsibleState = vscode.TreeItemCollapsibleState.None;
+      row.command = file && /\.md$/i.test(file) ? { command: 'tiinex.discoveryWorkspaces.preview', title: 'Preview Workspace material', arguments: [candidate, file] } : undefined;
+    }
+    return rows;
+  }
+
+  private async previewDiscoveredWorkspace(candidate: StandaloneWorkspaceCandidate, filePath: string): Promise<void> {
+    try {
+      await withStandaloneWorkspaceRoots([candidate], async ([source]) => {
+        const target = safeTarget(source.root, filePath);
+        const root = await realpath(source.root), actual = await realpath(target);
+        const relative = path.relative(root, actual);
+        if (!relative || path.isAbsolute(relative) || relative === '..' || relative.startsWith(`..${path.sep}`) || !(await lstat(target)).isFile() || !/\.md$/i.test(filePath)) throw new Error('tiinex.material.target-unavailable');
+        await this.openVirtualMarkdown(`workspace-discovery/${createHash('sha256').update(candidate.source).digest('hex')}/${filePath}`, await readFile(actual, 'utf8'));
+      });
+    } catch (error) { await vscode.window.showWarningMessage(`Tiinex Workspace preview: ${shortMessage(error)}`); }
+  }
+
+  private async packDiscoveredWorkspaces(node?: WorkspaceDiscoveryNode): Promise<void> {
+    if (this.standaloneWorkspaceBusy) return;
+    this.standaloneWorkspaceBusy = true;
+    try {
+      const available = await this.workspaceDiscoveryProvider.visibleRoots();
+      if (!available.length) { await vscode.window.showInformationMessage('No Workspaces found'); return; }
+      const selectedPaths = new Set((node && !this.workspaceDiscoveryView.selection.includes(node) ? [node] : this.workspaceDiscoveryView.selection).filter((item): item is WorkspaceDiscoveryNode => item instanceof WorkspaceDiscoveryNode && !item.projection).map(item => item.candidate.source));
+      const selected = await vscode.window.showQuickPick(available.map(item => ({ label: item.candidate.name, description: item.description as string, detail: item.candidate.source,
+        picked: selectedPaths.has(item.candidate.source), candidate: item.candidate })), { title: 'Pack Workspaces', placeHolder: 'Choose one or more Workspaces for a package without a Handoff', canPickMany: true });
+      if (!selected?.length) return;
+      const output = this.outgoingFolder() || await this.selectOutgoingFolder(this.discoveryFolder() || undefined);
+      if (!output) return;
+      const result = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Tiinex packing Workspaces', cancellable: false }, progress =>
+        packStandaloneWorkspaces(this.extensionPath, selected.map(item => item.candidate), output, message => progress.report({ message })));
+      await this.queueTransportPackage(result.outputPath, '', true);
+      await this.refreshDiscovery(false, false);
+      await announceBuiltCarrier(result.outputPath, 'Workspace package');
+    } catch (error) { void vscode.window.showErrorMessage(`Tiinex Workspace Pack: ${shortMessage(error)}`); }
+    finally { this.standaloneWorkspaceBusy = false; }
+  }
+
+  private async receiveStandaloneWorkspace(candidate?: StandaloneWorkspaceCandidate): Promise<void> {
+    if (this.standaloneWorkspaceBusy) return;
+    this.standaloneWorkspaceBusy = true;
+    let privateOutput = '';
+    let retained = false;
+    try {
+      if (!candidate) {
+        const kind = await vscode.window.showQuickPick(['Directory', 'ZIP archive'], { title: 'Receive standalone Workspace' });
+        if (!kind) return;
+        const selected = await vscode.window.showOpenDialog({ canSelectFiles: kind === 'ZIP archive', canSelectFolders: kind === 'Directory', canSelectMany: false,
+          title: `Select Workspace ${kind}`, defaultUri: this.workspaceDiscoveryFolder() ? vscode.Uri.file(this.workspaceDiscoveryFolder()) : undefined,
+          ...(kind === 'ZIP archive' ? { filters: { 'ZIP archives': ['zip', 'docx'] } } : {}) });
+        if (!selected?.length) return;
+        candidate = await standaloneWorkspaceCandidate(selected[0].fsPath);
+      }
+      const source = candidate;
+      if (this.standaloneIncoming.has(source.source)) return;
+      if (source.kind === 'archive') privateOutput = await mkdtemp(path.join(os.tmpdir(), 'tiinex-direct-incoming-'));
+      let archiveFiles: PreparedStandaloneWorkspace['archiveFiles'];
+      const choice = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `Tiinex qualifying ${source.name}`, cancellable: false }, () =>
+        withStandaloneWorkspaceRoots([source], async ([prepared]) => {
+          const runtime = await prepareHostCoreRuntime(this.extensionPath, (vscode.workspace.workspaceFolders || []).map(folder => folder.uri.fsPath));
+          try {
+            const original = await qualifyStandaloneRoot(runtime, prepared.root);
+            // A directory already is material. Keep it as a live, read-only
+            // source instead of duplicating its repository/ignored contents.
+            if (source.kind === 'directory') return original;
+            archiveFiles = prepared.archiveFiles;
+            const root = await copyWorkspaceIntoNewChild(prepared.root, privateOutput, 'material');
+            const copied = await qualifyStandaloneRoot(runtime, root);
+            if (copied.workspaceId !== original.workspaceId || copied.workspaceTargetPath !== original.workspaceTargetPath) throw new Error('tiinex.workspace-import.identity-changed');
+            return copied;
+          } finally { await runtime.dispose(); }
+        }));
+      this.standaloneIncoming.set(source.source, { candidate: source, choice, scratch: privateOutput, archiveFiles });
+      retained = true;
+      this.incomingProvider.refresh();
+      await this.updateUiContexts();
+      void vscode.window.showInformationMessage(`Tiinex: ${choice.workspaceId} opened as a qualified Workspace. No Handoff package created. Original unchanged.`);
+      await vscode.commands.executeCommand('tiinex.incoming.focus');
+    } catch (error) { void vscode.window.showErrorMessage(`Tiinex Workspace Incoming: ${shortMessage(error)}`); }
+    finally {
+      if (privateOutput && !retained) await rm(privateOutput, { recursive: true, force: true }).catch(() => undefined);
+      this.standaloneWorkspaceBusy = false;
+    }
   }
 
   private async selectOutgoingFolder(defaultFolder?: string, persist = true): Promise<string> {
@@ -1984,7 +2259,7 @@ export class TiinexOperatorTrees implements vscode.Disposable {
     if (!folder) return;
     try {
       this.watcher = watch(folder, { persistent: false }, (_event, filename) => {
-        if (!filename || !String(filename).toLowerCase().endsWith('.handoff-package.zip')) return;
+        if (!filename || !carrierDownloadName(String(filename))) return;
         const resolved = path.resolve(folder, String(filename));
         if (this.discoverySuppressedPaths.has(resolved)) {
           return;
@@ -2015,19 +2290,37 @@ export class TiinexOperatorTrees implements vscode.Disposable {
       const blocked = latest && this.incomingPending.get(path.resolve(latest.path));
       const blockedBytesChanged = blockedCarrierHasNewSource(blocked, latest);
       if (autoOpenLatest && latest && latestIdentity !== this.discoveryStartupLatestIdentity &&
-          this.config().get<boolean>('discovery.latestToIncoming', false) &&
+          latestToIncomingPolicy(this.config().get('discovery.latestToIncoming')) !== 'never' &&
           (latestIdentity !== before || blockedBytesChanged)) {
         // A watcher can see an incomplete carrier; its first qualification may
         // fail while a copy is still growing. Retry only when newly observed
         // source identity differs from the *blocked* bytes, and requalify those
         // bytes through Core. Never treat the old blocked result as trusted.
         const stable = await waitForStableFile(latest.path, { stableSamples: 3, intervalMs: 350, maxSamples: 60 });
-        if (stable) {
+        if (stable && discoveryIdentity(this.discovered[0]) === latestIdentity) {
           if (blockedBytesChanged && this.incomingPending.get(path.resolve(latest.path)) === blocked) {
             this.incomingPending.delete(path.resolve(latest.path));
             this.carrierCache.delete(path.resolve(latest.path));
           }
-          await this.setIncoming(latest.path);
+          const policy = latestToIncomingPolicy(this.config().get('discovery.latestToIncoming'));
+          if (policy === 'always') await this.setIncoming(latest.path);
+          else if (policy === 'operator-handoff') {
+            // Do not move a nonmatching carrier into Incoming even temporarily.
+            // The preview/landing flow retains its own independent qualification.
+            try {
+              const operator = await resolveOperatorParty(this.extensionPath, undefined, () => this.localWorkspaceChoices());
+              const qualified = await this.qualifyIncoming(latest.path);
+              if (latestToIncomingPolicy(this.config().get('discovery.latestToIncoming')) === 'operator-handoff' &&
+                  discoveryIdentity(this.discovered[0]) === latestIdentity &&
+                  hasQualifiedOperatorHandoff(qualified.orientation, operator) &&
+                  await incomingSourceStatus(qualified.index, { verifyBytes: true }) === 'current') {
+                await this.setIncoming(latest.path, operator, qualified);
+              }
+            } catch (error) {
+              // Remain in Discovery; an explicit Open still exposes diagnostic qualification.
+              console.info(`Tiinex Operator Handoff auto Incoming deferred: ${shortMessage(error)}`);
+            }
+          }
         } else console.info(`Tiinex Auto Incoming deferred: carrier not stable yet (${latest.filename})`);
       }
       await this.updateUiContexts();
@@ -2044,7 +2337,8 @@ export class TiinexOperatorTrees implements vscode.Disposable {
       ...this.incoming.map((item) => path.resolve(item.index.packagePath)),
       ...[...this.incomingPending.keys()]
     ]);
-    return this.discovered.filter((item) => !incomingPaths.has(path.resolve(item.path)) && !this.discoverySuppressedPaths.has(path.resolve(item.path)));
+    const latest = this.latestPackagesOnly() ? latestPackageNames(this.discovered.map(item => item.filename)) : null;
+    return this.discovered.filter((item) => !incomingPaths.has(path.resolve(item.path)) && !this.discoverySuppressedPaths.has(path.resolve(item.path)) && (!latest || latest.has(item.filename)));
   }
 
   private async discoveryChildren(node?: OperatorNode): Promise<OperatorNode[]> {
@@ -2052,9 +2346,9 @@ export class TiinexOperatorTrees implements vscode.Disposable {
       if (!this.discoveryFolder()) return [messageNode('discovery', 'You need to select a discovery folder')];
       if (!this.discovered.length) return [messageNode('discovery', 'No Handoff packages found')];
       const visible = this.visibleDiscoveredPackages();
-      if (!visible.length) return [messageNode('discovery', 'All discovered Handoff packages are open in Incoming')];
+      if (!visible.length) return [messageNode('discovery', this.latestPackagesOnly() ? 'No packages match the current display options' : 'All discovered Handoff packages are open in Incoming')];
       return visible.map((item) => new OperatorNode({
-        kind: 'package', section: 'discovery', id: `discovery:package:${item.path}`, label: item.filename,
+        kind: 'package', section: 'discovery', id: `discovery:package:${item.path}`, label: packageDisplayName(item.filename, this.hidePackageSuffix()),
         description: `${timestamp(item.mtimeMs)} · ${this.modeLabel('discovery')}`, tooltip: item.path, packagePath: item.path,
         contextValue: 'tiinex.discoveryPackage', collapsible: vscode.TreeItemCollapsibleState.Collapsed
       }));
@@ -2095,22 +2389,25 @@ export class TiinexOperatorTrees implements vscode.Disposable {
     const state = this.incoming[0];
     if (!state) return undefined;
     return new OperatorNode({
-      kind: 'package', section: 'incoming', id: `incoming:package:${state.index.packagePath}`, label: state.index.filename,
+      kind: 'package', section: 'incoming', id: `incoming:package:${state.index.packagePath}`, label: packageDisplayName(state.index.filename, false),
+      tooltip: state.index.packagePath,
       packagePath: state.index.packagePath, contextValue: 'tiinex.incomingPackage', collapsible: vscode.TreeItemCollapsibleState.Expanded
     });
   }
 
   private async qualifyIncoming(packagePath: string, appliedWorkspaceIds = new Set<string>()): Promise<IncomingState> {
     const started = Date.now();
-    const index = await this.carrier(packagePath);
-    console.info(`Tiinex Incoming index: ${Date.now() - started} ms for ${index.filename}`);
+    const rawIndex = await this.carrier(packagePath, false);
+    console.info(`Tiinex Incoming index: ${Date.now() - started} ms for ${rawIndex.filename}`);
     const prepared = await preparePackageRuntimeWithRecovery(packagePath, this.extensionPath, nodeExecutable());
-    console.info(`Tiinex Incoming Core orientation: ${Date.now() - started} ms cumulative for ${index.filename}`);
+    console.info(`Tiinex Incoming Core orientation: ${Date.now() - started} ms cumulative for ${rawIndex.filename}`);
     try {
       const orientation = prepared.orientation;
       const ready = String(orientation.status || '').toLowerCase() === 'ready' || orientation.ready === true;
       const recovered = prepared.recovery.state === 'host-bootstrap-recovery';
       if (!ready && !recovered) throw new Error(`package orientation is ${String(orientation.status || 'not ready')}`);
+      const index = await bindQualifiedCarrierWorkspaces(rawIndex, orientation.workspaces || []);
+      this.carrierCache.set(path.resolve(packagePath), index);
       return { index, orientation, appliedWorkspaceIds, reviewReady: false, reviewPerformed: false, reviewDecision: '', bootstrapRecovery: prepared.recovery, groundingByRouteId: new Map() };
     } finally { await prepared.runtime.dispose(); }
   }
@@ -2147,7 +2444,7 @@ export class TiinexOperatorTrees implements vscode.Disposable {
     return false;
   }
 
-  private async setIncoming(packagePath: string): Promise<void> {
+  private async setIncoming(packagePath: string, autoOperator?: ResolvedOperatorParty, prequalified?: IncomingState): Promise<void> {
     if (!packagePath) return;
     const resolved = path.resolve(packagePath);
     // A package behaves like a moved card while it is in Incoming. Re-opening the
@@ -2191,13 +2488,43 @@ export class TiinexOperatorTrees implements vscode.Disposable {
       const started = Date.now();
       await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Tiinex qualifying Incoming Handoff package', cancellable: false }, async () => {
         const existing = this.incomingState(packagePath);
-        state = await this.qualifyIncoming(packagePath, existing?.appliedWorkspaceIds || new Set());
+        state = prequalified || await qualifyIncomingWithGrace(
+          () => this.qualifyIncoming(resolved, existing?.appliedWorkspaceIds || new Set()),
+          async () => {
+            this.carrierCache.delete(resolved);
+            await waitForStableFile(resolved, { stableSamples: 3, intervalMs: 350, maxSamples: 9 });
+          },
+          () => this.incomingPending.get(resolved) === metadata
+        );
       });
       console.info(`Tiinex Incoming carrier qualification: ${Date.now() - started} ms for ${metadata.filename}`);
       // Close may have been invoked while qualification was running. In that case
       // the dry loading root has already been cancelled and must not reappear.
-      if (!this.incomingPending.has(resolved)) return;
+      if (this.incomingPending.get(resolved) !== metadata) return;
+      if (autoOperator) {
+        const currentOperator = await resolveOperatorParty(this.extensionPath, undefined, () => this.localWorkspaceChoices());
+        if (latestToIncomingPolicy(this.config().get('discovery.latestToIncoming')) !== 'operator-handoff' || currentOperator.setting !== autoOperator.setting || !hasQualifiedOperatorHandoff(state.orientation, currentOperator) || await incomingSourceStatus(state.index, { verifyBytes: true }) !== 'current') {
+          this.incomingPending.delete(resolved);
+          await this.persistIncomingQueue();
+          this.incomingProvider.refresh(); this.discoveryProvider.refresh(); await this.updateUiContexts();
+          return;
+        }
+      }
+      if (this.incomingPending.get(resolved) !== metadata) return;
       this.incomingPending.delete(resolved);
+      // Close only already open qualified packages, after the new source has
+      // qualified. Discovery history and standalone Workspaces remain intact.
+      if (this.config().get<boolean>('incoming.closePreviousPackagesWithSamePrefix', false)) {
+        const filename = path.basename(resolved);
+        for (const previous of this.incoming) {
+          const previousPath = path.resolve(previous.index.packagePath);
+          if (previousPath !== resolved && sameCarrierPrefix(filename, path.basename(previousPath))) {
+            if (this.outgoing && (this.outgoing.packageParentPath === previousPath || this.outgoing.workspaces.some(w => w.packagePath === previousPath))) this.outgoingRetainedCarriers.set(previousPath, previous);
+            this.incomingPreviewRetryPaths.delete(previousPath);
+          }
+        }
+        this.incoming = this.incoming.filter(item => !sameCarrierPrefix(filename, path.basename(item.index.packagePath)));
+      }
       this.incoming = [state, ...this.incoming.filter((item) => path.resolve(item.index.packagePath) !== resolved)];
       this.sortIncomingByDiscoveryOrder();
       await this.persistIncomingQueue();
@@ -2221,6 +2548,7 @@ export class TiinexOperatorTrees implements vscode.Disposable {
               this.carrierCache.delete(resolved);
               const fresh = await this.qualifyIncoming(resolved, state.appliedWorkspaceIds);
               if (await incomingSourceStatus(fresh.index) !== 'current') throw new Error('tiinex.material.source-changed');
+              if (autoOperator && !hasQualifiedOperatorHandoff(fresh.orientation, await resolveOperatorParty(this.extensionPath, undefined, () => this.localWorkspaceChoices()))) throw new Error('tiinex.material.source-changed');
               state = fresh;
               this.incoming = [fresh, ...this.incoming.filter((item) => path.resolve(item.index.packagePath) !== resolved)];
               this.sortIncomingByDiscoveryOrder();
@@ -2253,6 +2581,8 @@ export class TiinexOperatorTrees implements vscode.Disposable {
         await vscode.window.showWarningMessage(`Tiinex Incoming is qualified but a follow-up presentation step failed: ${shortMessage(error)}`);
         return;
       }
+      if (this.incomingPending.get(resolved) !== metadata) return;
+      if (autoOperator) { this.incomingPending.delete(resolved); await this.persistIncomingQueue(); this.incomingProvider.refresh(); this.discoveryProvider.refresh(); await this.updateUiContexts(); return; }
       const presentation = presentOperatorError(error);
       // Keep the rejected carrier visible in Incoming. Qualification failure is
       // useful operator state, not a reason to silently move the card back to
@@ -2319,6 +2649,8 @@ export class TiinexOperatorTrees implements vscode.Disposable {
 
   private async clearIncoming(): Promise<void> {
     this.incomingRestoreEpoch += 1;
+    for (const item of this.standaloneIncoming.values()) { this.materialProvider.forgetStandalone(item.choice.root); if (item.scratch) await rm(item.scratch, {recursive:true,force:true}); }
+    this.standaloneIncoming.clear();
     this.incoming = [];
     this.incomingPending.clear();
     await this.persistIncomingQueue();
@@ -2330,6 +2662,8 @@ export class TiinexOperatorTrees implements vscode.Disposable {
   private async closeIncoming(packagePath: string): Promise<void> {
     if (!packagePath) return;
     const resolved = path.resolve(packagePath);
+    const standalone = this.standaloneIncoming.get(resolved);
+    if (standalone) { this.standaloneIncoming.delete(resolved); this.materialProvider.forgetStandalone(standalone.choice.root); if (standalone.scratch) await rm(standalone.scratch, {recursive:true,force:true}); }
     this.incoming = this.incoming.filter((item) => path.resolve(item.index.packagePath) !== resolved);
     this.incomingPending.delete(resolved);
     this.incomingPreviewRetryPaths.delete(resolved);
@@ -2517,14 +2851,21 @@ export class TiinexOperatorTrees implements vscode.Disposable {
   }
 
   private async incomingChildren(node?: OperatorNode): Promise<OperatorNode[]> {
-    if (!this.incoming.length && !this.incomingPending.size) return [messageNode('incoming', 'No Incoming Handoff packages')];
+    if (!this.incoming.length && !this.incomingPending.size && !this.standaloneIncoming.size) return [messageNode('incoming', 'No Incoming packages or Workspaces')];
     if (!node) {
       const ready: Array<IncomingPendingState & { state: IncomingState }> = this.incoming.map((state) => ({
         packagePath: state.index.packagePath, filename: state.index.filename, mtimeMs: state.index.mtimeMs, bytes: state.index.bytes, state
       }));
       const pending: Array<IncomingPendingState & { state: null }> = [...this.incomingPending.values()].map((item) => ({ ...item, state: null }));
       const roots: Array<IncomingPendingState & { state: IncomingState | null }> = [...ready, ...pending].sort(comparePackageRecency);
-      return roots.map((item, index) => {
+      const locals = this.standaloneIncoming.size ? await this.localWorkspaceChoices().catch(() => [] as PackageWorkspaceChoice[]) : [];
+      const standaloneRoots = [...this.standaloneIncoming.values()].map(item => {
+        const local = locals.find(candidate => candidate.workspaceId === item.choice.workspaceId);
+        const same = local && sameRepositoryRoot(local.root,item.choice.root);
+        const context = same ? 'tiinex.incomingStandaloneOpen' : local ? 'tiinex.incomingStandaloneMatched' : item.candidate.kind === 'directory' ? 'tiinex.incomingStandaloneDirectory' : 'tiinex.incomingStandaloneWorkspace';
+        return new OperatorNode({kind:'workspace',section:'incoming',id:`incoming:standalone:${item.candidate.source}`,label:item.choice.title || item.choice.workspaceId,description:same ? 'Workspace · open' : local ? 'Workspace · matching local identity' : item.candidate.kind === 'directory' ? 'Workspace · live directory' : 'Workspace · qualified snapshot',tooltip:item.candidate.source,packagePath:item.candidate.source,workspaceId:item.choice.workspaceId,contextValue:context,collapsible:vscode.TreeItemCollapsibleState.Collapsed});
+      });
+      return [...standaloneRoots, ...roots.map((item, index) => {
         const blocked = !item.state && item.phase === 'blocked';
         const reviewBusy = Boolean(item.state && this.incomingReviewActions.has(path.resolve(item.packagePath)));
         const review = item.state ? incomingReviewPresentation(item.state.reviewReady, item.state.reviewDecision, reviewBusy) : null;
@@ -2534,7 +2875,7 @@ export class TiinexOperatorTrees implements vscode.Disposable {
           ? `${reviewPrefix}${timestamp(item.mtimeMs)} · ${this.modeLabel('incoming')}${comparisonPrefix}${item.state.bootstrapRecovery?.state === 'host-bootstrap-recovery' ? ' · recovered bootstrap' : ''}`
           : blocked ? `Blocked · ${item.blockedSummary || 'carrier qualification failed'}` : 'Loading…';
         const root = new OperatorNode({
-          kind: 'package', section: 'incoming', id: `incoming:package:${item.packagePath}`, label: item.filename,
+          kind: 'package', section: 'incoming', id: `incoming:package:${item.packagePath}`, label: packageDisplayName(item.filename, false),
           description,
           tooltip: blocked ? `${item.packagePath}\n${item.blockedSummary || 'Carrier qualification failed.'}` : item.state?.reviewComparisonDetail ? `${item.packagePath}\nLocal comparison unavailable: ${item.state.reviewComparisonDetail}` : item.packagePath,
           packagePath: item.packagePath,
@@ -2545,7 +2886,12 @@ export class TiinexOperatorTrees implements vscode.Disposable {
         else if (review?.icon === 'accepted') root.iconPath = new vscode.ThemeIcon('check');
         else if (review?.icon === 'rejected') root.iconPath = new vscode.ThemeIcon('close');
         return root;
-      });
+      })];
+    }
+    const standalone = this.standaloneIncoming.get(node.data.packagePath || '');
+    if (standalone) {
+      const logical = await this.logicalWorkspaceProjectionChildren('incoming', node);
+      return logical || [];
     }
     const pending = this.incomingPending.get(path.resolve(node.data.packagePath || ''));
     if (pending?.phase === 'blocked') return [
@@ -2576,6 +2922,99 @@ export class TiinexOperatorTrees implements vscode.Disposable {
     const sourceArtifacts = await this.artifactsForNode('incoming', node);
     const projected = this.artifactProjectionChildren('incoming', node, sourceArtifacts);
     return node.data.workspaceId ? this.decoratePortableLeafNodes('incoming', projected, node.data.workspaceId, node.data.packagePath || '', await this.rawWorkspaceArtifacts('incoming', node.data.workspaceId, node.data.packagePath || '')) : projected;
+  }
+
+  private async openIncomingWorkspaceFolder(node?: OperatorNode): Promise<void> {
+    const source = this.standaloneIncoming.get(node?.data.packagePath || '');
+    if (!source || source.candidate.kind !== 'directory') return;
+    try {
+      const current = await qualifyLocalWorkspaceChoice(this.extensionPath,source.choice.root,source.choice.workspaceId);
+      if (!current || current.workspaceTargetPath !== source.choice.workspaceTargetPath) throw new Error('tiinex.workspace-import.identity-changed');
+      const folders = vscode.workspace.workspaceFolders || [];
+      const matching = (await this.localWorkspaceChoices(true)).find(item => item.workspaceId === current.workspaceId);
+      if (matching && !sameRepositoryRoot(matching.root,current.root)) {
+        await vscode.window.showInformationMessage(`Workspace ${current.workspaceId} is already open at ${matching.root}. Use Replace to review a different representation.`); return;
+      }
+      if (folders.some(folder => sameRepositoryRoot(folder.uri.fsPath,current.root))) return;
+      if (!vscode.workspace.updateWorkspaceFolders(folders.length,0,{uri:vscode.Uri.file(current.root)})) throw new Error('tiinex.workspace-import.open-folder-declined');
+    } catch (error) { await vscode.window.showErrorMessage(`Tiinex Open Workspace Folder: ${shortMessage(error)}`); }
+  }
+
+  private async importIncomingWorkspace(node?: OperatorNode): Promise<void> {
+    const sourcePath = node?.data.packagePath || '';
+    const id = node?.data.workspaceId || '';
+    if (!sourcePath || !id) return;
+    const standalone = this.standaloneIncoming.get(sourcePath);
+    const state = this.incomingState(sourcePath);
+    const workspace = state?.index.workspaces.find(item => item.workspaceId === id);
+    if (!standalone && (!state || !workspace)) return;
+    try {
+      const mounted = (await this.localWorkspaceChoices(true)).find(item => item.workspaceId === id);
+      if (mounted) {
+        await vscode.window.showInformationMessage(`Workspace ${id} is already open at ${mounted.root}. Use its reviewed Replace action instead of importing a duplicate.`);
+        return;
+      }
+      const childName = workspaceImportChildName(id);
+      const parent = await vscode.window.showOpenDialog({canSelectFiles:false,canSelectFolders:true,canSelectMany:false,title:`Select parent directory for Workspace ${id}`,openLabel:'Import'});
+      if (!parent?.length) return;
+      const parentRoot = await realpath(parent[0].fsPath);
+      const destination = path.join(parentRoot,childName);
+      const run = async (root: string) => {
+        const runtime = await prepareHostCoreRuntime(this.extensionPath, (vscode.workspace.workspaceFolders || []).map(folder=>folder.uri.fsPath));
+        try {
+          const qualified = await qualifyStandaloneRoot(runtime,root);
+          if (qualified.workspaceId !== id) throw new Error('tiinex.workspace-import.identity-mismatch');
+          let existing = false;
+          try { const info = await lstat(destination); if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('tiinex.workspace-import.destination-not-ordinary-directory'); existing = true; }
+          catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+          let plan: Awaited<ReturnType<typeof planWorkspaceImportMerge>> | undefined;
+          if (existing) {
+            const targetChoice = await qualifyStandaloneRoot(runtime,destination);
+            if (targetChoice.workspaceId !== id || targetChoice.workspaceTargetPath !== qualified.workspaceTargetPath) throw new Error('tiinex.workspace-import.destination-workspace-identity-mismatch');
+            plan = await planWorkspaceImportMerge(root,destination);
+            if (plan.conflicts.length) {
+              await vscode.window.showWarningMessage(`Import conflict at ${destination}. No files changed. Conflicting paths: ${plan.conflicts.join(', ')}`,{modal:true});
+              return;
+            }
+          }
+          const mode = await vscode.window.showQuickPick([
+            {label:'Import only',description:'Do not change the open VS Code Workspace',mount:false},
+            {label:'Import and add to VS Code Workspace',description:'Add the imported directory as a multi-root folder',mount:true}
+          ],{title:plan ? `Merge ${id}: ${plan.additions.length} new paths; ${plan.existing.length} identical` : `Import ${id} at ${destination}`,ignoreFocusOut:true});
+          if (!mode) return;
+          if (await vscode.window.showWarningMessage(plan ? `Add ${plan.additions.length} new paths at ${destination}? Existing files are preserved.` : `Import a new Workspace at ${destination}? Existing directories will not be replaced.`, {modal:true}, 'Import') !== 'Import') return;
+          // Recheck identity after review; no fallback to Replace or implicit deletion.
+          if (plan) {
+            const again = await qualifyStandaloneRoot(runtime,destination);
+            if (again.workspaceId !== id || again.workspaceTargetPath !== qualified.workspaceTargetPath) throw new Error('tiinex.workspace-import.destination-workspace-identity-mismatch');
+          }
+          const target = plan ? await applyWorkspaceImportMerge(plan) : await copyWorkspaceIntoNewChild(root,parentRoot,id);
+          const imported = await qualifyStandaloneRoot(runtime,target);
+          if (imported.workspaceId !== id || imported.workspaceTargetPath !== qualified.workspaceTargetPath) throw new Error('tiinex.workspace-import.result-identity-mismatch');
+          this.standaloneIncoming.set(target,{ candidate:{source:target,kind:'directory',name:path.basename(target)},choice:imported,scratch:'' });
+          this.localWorkspaceChoicesCache = null;
+          this.localLeafContextCache.delete(id);
+          this.workspaceDiscoveryProvider.refresh();
+          this.incomingProvider.refresh();
+          if (mode.mount) {
+            const folders = vscode.workspace.workspaceFolders || [];
+            if (!folders.some(folder => sameRepositoryRoot(folder.uri.fsPath,target)) && !vscode.workspace.updateWorkspaceFolders(folders.length,0,{uri:vscode.Uri.file(target)})) {
+              await vscode.window.showWarningMessage(`Imported ${id} at ${target}, but VS Code did not add the folder. The import is preserved.`);
+              return;
+            }
+          }
+          await vscode.window.showInformationMessage(`Imported Workspace ${id} at ${target}. Existing files unchanged.`);
+        } finally { await runtime.dispose(); }
+      };
+      if (standalone) await run(standalone.choice.root);
+      else if (state && workspace) {
+        const scratch = await mkdtemp(path.join(os.tmpdir(),'tiinex-import-workspace-'));
+        try {
+          const exact = await copyQualifiedIncomingSnapshot(state.index,path.join(scratch,'carrier.zip'));
+          await withZipFile(exact, outer=>withZipEntryFile(outer,workspace.archivePath, archive=>withZipFile(archive, async inner=>{const root=path.join(scratch,'material'); await inner.extract(root); await run(root);},{exactPaths:true})),{exactPaths:true});
+        } finally { await rm(scratch,{recursive:true,force:true}); }
+      }
+    } catch (error) { await vscode.window.showErrorMessage(`Tiinex Workspace import: ${shortMessage(error)}`); }
   }
 
   private async resolveIncomingTargetChoices(state: IncomingState, workspaceIds: string[], forcedStrategy?: IncomingApplyStrategy): Promise<PackageWorkspaceChoice[] | null> {
@@ -2738,6 +3177,30 @@ Tiinex will open a dedicated temporary multi-root workspace in a new VS Code win
   }
 
   private async mergeReplaceIncoming(node?: OperatorNode, forcedStrategy?: IncomingApplyStrategy): Promise<void> {
+    const direct = this.standaloneIncoming.get(node?.data.packagePath || '');
+    if (direct) {
+      try {
+        const local = (await this.localWorkspaceChoices(true)).find(item => item.workspaceId === direct.choice.workspaceId);
+        if (!local) { await this.importIncomingWorkspace(node); return; }
+        if (sameRepositoryRoot(local.root,direct.choice.root)) { await vscode.window.showInformationMessage('This exact Workspace directory is already open.'); return; }
+        const verifySource = async () => {
+          if (this.standaloneIncoming.get(direct.candidate.source) !== direct) throw new Error('tiinex.incoming-apply.direct-source-closed');
+          if (direct.candidate.kind === 'archive') {
+            await withStandaloneWorkspaceRoots([direct.candidate], async ([fresh]) => {
+              const expected = direct.archiveFiles, actual = fresh.archiveFiles;
+              if (!expected || !actual || expected.size !== actual.size || [...expected].some(([p,f]) => actual.get(p)?.sha256 !== f.sha256 || actual.get(p)?.bytes !== f.bytes)) throw new Error('tiinex.incoming-apply.direct-archive-changed');
+            });
+          }
+        };
+        await applyIncomingWorkspaces(this.extensionPath,null,[direct.choice.workspaceId],forcedStrategy,{choice:direct.choice,verifySource});
+        this.localWorkspaceChoicesCache = null;
+        this.localLeafContextCache.delete(direct.choice.workspaceId);
+        this.deltaCache.clear();
+        this.incomingProvider.refresh(); this.outgoingProvider.refresh(); this.workspaceDiscoveryProvider.refresh();
+        for (const item of this.incoming) this.queueIncomingReviewReadiness(item);
+      } catch (error) { await vscode.window.showErrorMessage(`Tiinex Incoming review blocked: ${shortMessage(error)}`); }
+      return;
+    }
     const state = this.incomingState(node?.data.packagePath || '');
     if (!state) return;
     const selectionKey = path.resolve(state.index.packagePath);
@@ -2774,6 +3237,14 @@ Tiinex will open a dedicated temporary multi-root workspace in a new VS Code win
       if (!selected) return;
       workspaceIds = selected;
       if (!workspaceIds.length) return;
+    }
+    if (forcedStrategy === 'replace' && workspaceIds.length === 1) {
+      const local = await loadIncomingLocalWorkspaceChoices(this.extensionPath);
+      if (!local.some(item=>item.workspaceId===workspaceIds[0])) {
+        const action = await vscode.window.showQuickPick(['Import New Workspace', 'Locate Existing Workspace'], {title:`${workspaceIds[0]} is not mounted`});
+        if (!action) return;
+        if (action === 'Import New Workspace') { await this.importIncomingWorkspace(new OperatorNode({kind:'workspace', section:'incoming', id:`import:${workspaceIds[0]}`,label:workspaceIds[0],packagePath:state.index.packagePath,workspaceId:workspaceIds[0]})); return; }
+      }
     }
     const session = await this.prepareIncomingRepositorySession(state, workspaceIds, forcedStrategy);
     if (session !== 'ready') return;
@@ -2909,7 +3380,7 @@ Tiinex will open a dedicated temporary multi-root workspace in a new VS Code win
   }
 
   private async pickOutgoingParentTopology(packagePath: string): Promise<{ routePointer: string; routeId: string; consolidation: boolean; ordinal: number } | null> {
-    const incoming = this.incomingState(packagePath);
+    const incoming = this.incomingState(packagePath) || this.outgoingRetainedCarriers.get(path.resolve(packagePath));
     if (!incoming) return { routePointer: '', routeId: '', consolidation: false, ordinal: 1 };
     const routes = qualifiedRoutes(incoming.orientation);
     if (routes.length <= 1) {
@@ -2945,7 +3416,8 @@ Tiinex will open a dedicated temporary multi-root workspace in a new VS Code win
   }
 
   private async projectOutgoingTransportName(packagePath: string, mode: 'continuation' | 'major', ordinal = 1, folder = ''): Promise<string> {
-    const parentFilename = path.basename(packagePath);
+    const lineage = (this.incomingState(packagePath) || this.outgoingRetainedCarriers.get(path.resolve(packagePath)))?.orientation?.carrierLineage;
+    const parentFilename = lineage?.prefix && lineage?.dimension ? `${lineage.prefix}-${lineage.dimension}.handoff-package.zip` : path.basename(packagePath);
     if (!parentFilename) throw new Error('tiinex.outgoing.transport-parent-filename-required');
     const roots = (vscode.workspace.workspaceFolders || []).map((item: vscode.WorkspaceFolder) => item.uri.fsPath);
     const runtime = await prepareHostCoreRuntime(this.extensionPath, roots, nodeExecutable());
@@ -3140,7 +3612,7 @@ Tiinex will open a dedicated temporary multi-root workspace in a new VS Code win
     this.outgoing.packageMajorReason = '';
     if (this.outgoing.packageParentPath) {
       const parentPath = this.outgoing.packageParentPath;
-      const parentState = this.incomingState(parentPath);
+      const parentState = this.incomingState(parentPath) || this.outgoingRetainedCarriers.get(path.resolve(parentPath));
       const topology = await this.pickOutgoingParentTopology(parentPath);
       if (!topology) {
         this.outgoing.packageMajorReason = STABLE_MAJOR_REASON;
@@ -3184,6 +3656,7 @@ Tiinex will open a dedicated temporary multi-root workspace in a new VS Code win
     this.outgoingLoading = false;
     this.invalidateOutgoingDerivedState();
     this.outgoing = null;
+    this.outgoingRetainedCarriers.clear();
     this.outgoingProvider.refresh();
     void this.updateUiContexts();
   }
@@ -3210,7 +3683,15 @@ Tiinex will open a dedicated temporary multi-root workspace in a new VS Code win
 
     const invalidWorkspaceIds: string[] = [];
     for (const workspace of localWorkspaces) {
-      const fresh = freshLocalChoices.find((item) =>
+      const direct = workspace.standaloneSource ? this.standaloneIncoming.get(workspace.standaloneSource) : undefined;
+      let directChoice: PackageWorkspaceChoice | null = null;
+      if (direct && direct.choice.root === workspace.root && direct.candidate.kind === workspace.standaloneKind) {
+        try {
+          const runtime = await prepareHostCoreRuntime(this.extensionPath, (vscode.workspace.workspaceFolders || []).map(folder => folder.uri.fsPath));
+          try { directChoice = await qualifyStandaloneRoot(runtime, direct.choice.root); } finally { await runtime.dispose(); }
+        } catch { /* report the unavailable exact selected representation below */ }
+      }
+      const fresh = (workspace.standaloneSource ? (directChoice ? [directChoice] : []) : freshLocalChoices).find((item) =>
         item.workspaceId === workspace.workspaceId
         && sameRepositoryRoot(item.root, workspace.root)
         && normalizePath(item.workspaceTargetPath) === normalizePath(workspace.workspaceTargetPath || '')
@@ -3238,14 +3719,31 @@ Tiinex will open a dedicated temporary multi-root workspace in a new VS Code win
     return { ready: invalidWorkspaceIds.length === 0, invalidWorkspaceIds };
   }
 
-  private async qualifiedOutgoingWorkspaceSourceOverrides(): Promise<PackageWorkspaceSourceOverride[]> {
-    if (!this.outgoing) return [];
+  private async qualifiedOutgoingWorkspaceSources(): Promise<{ workspaceSourceOverrides: PackageWorkspaceSourceOverride[]; incomingWorkspaceSources: IncomingPackageWorkspaceSource[] }> {
+    if (!this.outgoing) return { workspaceSourceOverrides: [], incomingWorkspaceSources: [] };
     const qualification = await this.requalifyOutgoingWorkspaceSources();
     if (!qualification.ready) throw new Error(`tiinex.outgoing.workspace-source-invalidated:${qualification.invalidWorkspaceIds.join(',')}`);
-    return this.outgoing.workspaces
-      .filter((item) => Boolean(item.root) || Boolean(item.stagedRoot) || item.source === 'local')
-      .map((item): PackageWorkspaceSourceOverride => ({ workspaceId: item.workspaceId, root: item.stagedRoot || item.root }))
-      .filter((item) => Boolean(item.root));
+    const workspaceSourceOverrides: PackageWorkspaceSourceOverride[] = [];
+    const incomingWorkspaceSources: IncomingPackageWorkspaceSource[] = [];
+    for (const item of this.outgoing.workspaces) {
+      const root = this.effectiveOutgoingWorkspaceRoot(item);
+      if (root) workspaceSourceOverrides.push({ workspaceId: item.workspaceId, root, ...(item.standaloneSource ? { materialOnly: true } : {}) });
+      else if (item.source === 'incoming' && item.packagePath && item.archivePath) {
+        incomingWorkspaceSources.push({ workspaceId: item.workspaceId, packagePath: item.packagePath, archivePath: item.archivePath });
+      }
+    }
+    return { workspaceSourceOverrides, incomingWorkspaceSources };
+  }
+
+  private standaloneArchiveReview(): (filename: string, workspaces: ReadonlyArray<{ workspaceId: string; archivePath: string }>) => Promise<void> {
+    const expected = new Map<string, PreparedStandaloneWorkspace>();
+    for (const item of this.outgoing?.workspaces || []) {
+      if (item.standaloneKind !== 'archive') continue;
+      const source = this.standaloneIncoming.get(item.standaloneSource || '');
+      if (!source?.archiveFiles || source.choice.root !== item.root) throw new Error('tiinex.outgoing.standalone-source-unavailable');
+      expected.set(item.workspaceId,{ candidate:source.candidate,root:source.choice.root,archiveFiles:source.archiveFiles });
+    }
+    return (filename,workspaces) => verifyStandaloneArchiveCarrier(filename,workspaces,expected);
   }
 
   private async qualifiedOpenWorkspaceSourceOverrides(): Promise<PackageWorkspaceSourceOverride[]> {
@@ -3362,7 +3860,7 @@ Tiinex will open a dedicated temporary multi-root workspace in a new VS Code win
     try {
       locals = await vscode.window.withProgress(
         { location: vscode.ProgressLocation.Notification, title: 'Tiinex qualifying local Workspace choices', cancellable: false },
-        () => loadQualifiedLocalWorkspaceChoices(this.extensionPath)
+        () => this.localWorkspaceChoices()
       );
     } catch (error) {
       await vscode.window.showErrorMessage(`Tiinex Workspace selection blocked: ${shortMessage(error)}`);
@@ -3394,7 +3892,19 @@ Tiinex will open a dedicated temporary multi-root workspace in a new VS Code win
       sources.push(source);
       pickerItems.push({ label: `$(repo) ${local.title || local.workspaceId}`, description: local.title && local.title !== local.workspaceId ? local.workspaceId : undefined, source, key, priority: priority++ });
     }
-    for (const incoming of this.incoming) {
+    if (this.standaloneIncoming.size) {
+      pickerItems.push({ label: '$(folder-opened) STANDALONE · INCOMING', kind: vscode.QuickPickItemKind.Separator });
+      for (const [sourcePath, direct] of this.standaloneIncoming) {
+        const source = this.workspaceFromLocalChoice(direct.choice);
+        if (sources.some(item => item.sourceKey === source.sourceKey)) continue;
+        source.standaloneSource = sourcePath;
+        source.standaloneKind = direct.candidate.kind;
+        source.sourceLabel = direct.candidate.kind === 'archive' ? 'Standalone ZIP · snapshot' : 'Standalone directory';
+        sources.push(source);
+        pickerItems.push({ label: `${direct.candidate.kind === 'archive' ? '$(file-zip)' : '$(folder)'} ${direct.choice.title || direct.choice.workspaceId}`, description: source.sourceLabel, detail: sourcePath, source, key: source.sourceKey, priority: priority++ });
+      }
+    }
+    for (const incoming of [...this.incoming, ...[...this.outgoingRetainedCarriers.values()].filter(state => !this.incomingState(state.index.packagePath))]) {
       const sourceName = incoming.index.filename.replace(/\.handoff-package\.zip$/i, '');
       pickerItems.push({ label: sourceName, kind: vscode.QuickPickItemKind.Separator });
       for (const workspace of incoming.index.workspaces) {
@@ -3424,20 +3934,14 @@ Tiinex will open a dedicated temporary multi-root workspace in a new VS Code win
       return false;
     }
 
-    const byteIdenticalEmbeddedKeys = new Set<string>();
-    for (const incoming of this.incoming) {
-      const delta = await this.packageDeltaView(incoming.index);
-      for (const workspace of incoming.index.workspaces) {
-        if (delta.workspaces.get(workspace.workspaceId)?.state !== 'exact') continue;
-        byteIdenticalEmbeddedKeys.add(`incoming:${path.resolve(incoming.index.packagePath)}:${workspace.workspaceId}`);
-      }
-    }
+    // Explicit source selection is not a byte-comparison operation. The
+    // selected source is independently requalified by the manufacture path.
+    // Do not block the picker on an exhaustive delta of unrelated carriers.
     const sourceResolutionInputs = sources.map((source, index) => ({
       key: source.sourceKey,
       workspaceId: source.workspaceId,
       priority: index,
-      source: source.source,
-      byteIdentical: byteIdenticalEmbeddedKeys.has(source.sourceKey)
+      source: source.standaloneSource ? undefined : source.source
     }));
 
     const currentKeys = new Set(this.outgoing.workspaces.map((item) => item.sourceKey));
@@ -3450,7 +3954,7 @@ Tiinex will open a dedicated temporary multi-root workspace in a new VS Code win
         .filter((item) => item.source === 'incoming' && item.packagePath && path.resolve(item.packagePath) === parent)
         .map((item) => item.sourceKey));
     } else if (!pickedKeys.size && seed?.kind === 'local') {
-      pickedKeys = new Set(sources.filter((item) => item.source === 'local').map((item) => item.sourceKey));
+      pickedKeys = new Set(sources.filter((item) => item.source === 'local' && !item.standaloneSource).map((item) => item.sourceKey));
     } else if (!pickedKeys.size && seed?.kind === 'incoming') {
       const parent = path.resolve(seed.packagePath);
       pickedKeys = new Set(sources
@@ -3667,7 +4171,7 @@ Tiinex will open a dedicated temporary multi-root workspace in a new VS Code win
       const isHandoff = artifact.schemaId === 'tiinex.handoff.v1';
       const tracked = isHandoff ? this.outgoingDraftForPath(node.data.workspaceId, artifact.path) : undefined;
       let contextValue = node.data.contextValue || '';
-      if (workspace.source === 'local') {
+      if (workspace.source === 'local' && workspace.standaloneKind !== 'archive') {
         contextValue = isHandoff
           ? (tracked?.routeIncluded ? 'tiinex.outgoingLocalHandoffAttached' : 'tiinex.outgoingLocalHandoffUnattached')
           : 'tiinex.outgoingLocalArtifactLeaf';
@@ -3726,8 +4230,9 @@ Tiinex will open a dedicated temporary multi-root workspace in a new VS Code win
       const workspace = this.outgoing?.workspaces.find((item) => item.workspaceId === workspaceId);
       return workspace ? this.decorateOutgoingNodes(nodes, workspace, sourceArtifacts) : nodes;
     }
+    const direct = section === 'incoming' ? this.standaloneIncoming.get(packagePath) : undefined;
     const sourceLeaves = leafArtifactPathSet(sourceArtifacts);
-    const local = await this.localLeafContext(workspaceId);
+    const local = direct ? null : await this.localLeafContext(workspaceId);
     for (const node of nodes) {
       const artifact = node.data.artifact;
       if (!artifact || !sourceLeaves.has(normalizePath(artifact.path))) continue;
@@ -3735,7 +4240,7 @@ Tiinex will open a dedicated temporary multi-root workspace in a new VS Code win
       const localArtifact = local?.byPath.get(artifactPath);
       const localExactLeaf = Boolean(localArtifact && local?.leaves.has(artifactPath) && localArtifact.markdown === artifact.markdown);
       const isHandoff = artifact.schemaId === 'tiinex.handoff.v1';
-      const contextValue = localExactLeaf
+      const contextValue = (direct?.candidate.kind === 'directory' || localExactLeaf)
         ? `tiinex.${section}${isHandoff ? 'LocalHandoffLeaf' : 'LocalArtifactLeaf'}`
         : isHandoff ? `tiinex.${section}HandoffLeaf` : node.data.contextValue || '';
       if (!contextValue) continue;
@@ -3819,7 +4324,7 @@ Tiinex will open a dedicated temporary multi-root workspace in a new VS Code win
       return artifactsForLineageMode(indexed.artifacts, this.lineage('outgoing'));
     }
     if (workspace.source === 'incoming' && workspace.packagePath) {
-      const state = this.incomingState(workspace.packagePath);
+      const state = this.incomingState(workspace.packagePath) || this.outgoingRetainedCarriers.get(path.resolve(workspace.packagePath));
       const carried = state?.index.workspaces.find((item) => item.workspaceId === workspace.workspaceId);
       return artifactsForLineageMode(carried?.artifacts || [], this.lineage('outgoing'));
     }
@@ -3851,10 +4356,7 @@ Tiinex will open a dedicated temporary multi-root workspace in a new VS Code win
     await mkdir(previewDir, { recursive: true });
 
     const routes = this.outgoing.drafts.filter((item) => item.writtenPath && item.routeIncluded);
-    const incomingWorkspaceSources: IncomingPackageWorkspaceSource[] = this.outgoing.workspaces
-      .filter((item) => item.source === 'incoming' && item.packagePath && item.archivePath)
-      .map((item) => ({ workspaceId: item.workspaceId, packagePath: item.packagePath!, archivePath: item.archivePath! }));
-    const workspaceSourceOverrides = await this.qualifiedOutgoingWorkspaceSourceOverrides();
+    const { workspaceSourceOverrides, incomingWorkspaceSources } = await this.qualifiedOutgoingWorkspaceSources();
     const workspaceIds = this.outgoing.workspaces.map((item) => item.workspaceId);
 
     const inputBase = {
@@ -3864,6 +4366,7 @@ Tiinex will open a dedicated temporary multi-root workspace in a new VS Code win
       carrierPrefix: this.outgoing.carrierPrefix || rootOutgoingPrefix(this.outgoing.name || ''),
       incomingWorkspaceSources,
       workspaceSourceOverrides,
+      reviewWorkspaceCarrier: this.standaloneArchiveReview(),
       outputDirectory: previewDir
     };
 
@@ -3891,7 +4394,7 @@ Tiinex will open a dedicated temporary multi-root workspace in a new VS Code win
       });
     }
 
-    const index = await indexCarrierPackage(built.outputPath);
+    const index = await this.carrier(built.outputPath);
     this.outgoingPreview = { revision: this.outgoingPreviewRevision, index };
     return index;
   }
@@ -3903,6 +4406,7 @@ Tiinex will open a dedicated temporary multi-root workspace in a new VS Code win
     parentArtifact: ArtifactDraftParent | null,
     targetDirectory = ''
   ): Promise<PreparedArtifactDraft> {
+    if (workspace.standaloneKind === 'archive') throw new Error('tiinex.authoring.import-standalone-zip-first');
     const root = await this.ensureOutgoingAuthoringRoot(workspace);
     const values = { ...submission.values };
     let pathTitle = submission.title;
@@ -4069,7 +4573,12 @@ Tiinex will open a dedicated temporary multi-root workspace in a new VS Code win
     if (catalog.status !== 'ready' || !Array.isArray(catalog.roleCandidates) || !Array.isArray(catalog.endpointCandidates) || !Array.isArray(catalog.workspaces)) {
       throw new Error(`tiinex.party-discovery.unqualified:${catalog.status || 'unavailable'}\n${findings}`);
     }
-    if (catalog.state === 'partial-material') void vscode.window.showWarningMessage(`Tiinex Party discovery incomplete: ${findings || 'some local Workspace sources could not be qualified'}`);
+    if (catalog.state === 'partial-material') {
+      console.warn('Tiinex Party discovery incomplete:', findings);
+      void vscode.window.showWarningMessage('Tiinex Party discovery incomplete. Qualified candidates remain available.', 'Show Details').then(async action => {
+        if (action === 'Show Details') await vscode.window.showInformationMessage(findings || 'Some local Workspace sources could not be qualified.', {modal:true});
+      });
+    }
     return catalog;
   }
 
@@ -4085,7 +4594,7 @@ Tiinex will open a dedicated temporary multi-root workspace in a new VS Code win
     if (authoringSource?.root && !localSources.some(item => item.workspaceId === authoringSource.workspaceId) && ![...carrierByPath.values()].some(ids => ids.includes(authoringSource.workspaceId))) localSources.push(authoringSource);
     const selectedRoots = localSources.map(item => item.root);
     for (const root of roots) if (!selectedRoots.some(selected => sameRepositoryRoot(selected, root))) localSources.push({ root });
-    const runtime = await prepareHostCoreRuntime(this.extensionPath, [...roots, ...selectedRoots], nodeExecutable());
+    const runtime = await prepareHostCoreRuntime(this.extensionPath, roots, nodeExecutable());
     try {
       return await this.qualifiedPartyCatalog(runtime, { localSources, carrierSources: [...carrierByPath].map(([packagePath, workspaceIds]) => ({ packagePath, workspaceIds })), includeEndpoints });
     } finally { await runtime.dispose(); }
@@ -4113,11 +4622,8 @@ Tiinex will open a dedicated temporary multi-root workspace in a new VS Code win
       { location: vscode.ProgressLocation.Notification, title: 'Tiinex qualifying participant authority', cancellable: false },
       async (progress) => {
         progress.report({ message: 'Qualifying selected Workspace sources…' });
-        const workspaceSourceOverrides = await this.qualifiedOutgoingWorkspaceSourceOverrides();
+        const { workspaceSourceOverrides, incomingWorkspaceSources } = await this.qualifiedOutgoingWorkspaceSources();
         const discoveryWorkspaceSourceOverrides = await this.qualifiedOpenWorkspaceSourceOverrides();
-        const incomingWorkspaceSources: IncomingPackageWorkspaceSource[] = this.outgoing!.workspaces
-          .filter((item) => item.source === 'incoming' && item.packagePath && item.archivePath)
-          .map((item) => ({ workspaceId: item.workspaceId, packagePath: item.packagePath!, archivePath: item.archivePath! }));
         return projectHandoffPackageParticipants(this.extensionPath, {
           routeId: routeChoiceKeyForHandoff(workspace.workspaceId, handoffPath),
           routeInputs: [{ routeId: routeChoiceKeyForHandoff(workspace.workspaceId, handoffPath), participantRoles: participantSelections }],
@@ -4478,6 +4984,7 @@ Tiinex will open a dedicated temporary multi-root workspace in a new VS Code win
     options: { attachAvailable: boolean; attachDefault: boolean; targetDirectory?: string; seedValues?: Record<string, unknown>; sourceContextLabel?: string; sourceFormValues?: Record<string, unknown>; sourceFormSchemaId?: string }
   ): Promise<void> {
     try {
+      if (workspace.standaloneKind === 'archive') throw new Error('Import the standalone ZIP into a writable Workspace before authoring.');
       const root = await this.ensureOutgoingAuthoringRoot(workspace);
       const transition = parentArtifact ? 'continue-from-record' : 'create-artifact';
       const [model, qualifiedParentRecord] = await Promise.all([
@@ -4665,7 +5172,7 @@ Tiinex will open a dedicated temporary multi-root workspace in a new VS Code win
     if (node.data.section === 'outgoing') {
       if (!this.outgoing) return;
       const workspace = this.outgoing.workspaces.find((item) => item.workspaceId === node.data.workspaceId);
-      if (!workspace || workspace.source !== 'local') {
+      if (!workspace || workspace.source !== 'local' || workspace.standaloneKind === 'archive') {
         await vscode.window.showInformationMessage('Tiinex: New Handoff is available only from a Local Workspace artifact. Incoming material is read-only authoring context.');
         return;
       }
@@ -4676,6 +5183,8 @@ Tiinex will open a dedicated temporary multi-root workspace in a new VS Code win
         return;
       }
       const parentPath = normalizePath(node.data.artifact.path);
+      const exact = rawArtifacts.find(item => normalizePath(item.path) === parentPath);
+      if (!exact || exact.markdown !== node.data.artifact.markdown) { await vscode.window.showWarningMessage('Selected leaf changed. Refresh and choose it again.'); return; }
       const parentRoot = this.effectiveOutgoingWorkspaceRoot(workspace);
       const parentArtifact: ArtifactDraftParent = {
         path: parentPath,
@@ -4685,7 +5194,26 @@ Tiinex will open a dedicated temporary multi-root workspace in a new VS Code win
         root: parentRoot,
         reference: parentPath
       };
-      await this.showArtifactAuthoring(workspace, 'tiinex.handoff.v1', parentArtifact, { attachAvailable: true, attachDefault: true });
+      await this.showArtifactAuthoring(workspace, 'tiinex.handoff.v1', parentArtifact, { attachAvailable: true, attachDefault: true, targetDirectory: path.posix.dirname(parentPath) });
+      return;
+    }
+
+    const direct = node.data.section === 'incoming' ? this.standaloneIncoming.get(node.data.packagePath || '') : undefined;
+    if (direct) {
+      if (direct.candidate.kind !== 'directory') { await vscode.window.showInformationMessage('Import the ZIP into a writable Workspace before authoring.'); return; }
+      const runtime = await prepareHostCoreRuntime(this.extensionPath, (vscode.workspace.workspaceFolders || []).map(folder => folder.uri.fsPath));
+      try {
+        const fresh = await qualifyStandaloneRoot(runtime,direct.choice.root);
+        if (fresh.workspaceId !== direct.choice.workspaceId || fresh.workspaceTargetPath !== direct.choice.workspaceTargetPath) throw new Error('tiinex.authoring.workspace-source-changed');
+        const parentPath = normalizePath(node.data.artifact.path);
+        const raw = (await indexLocalWorkspace(fresh.root,fresh.workspaceId)).artifacts;
+        const exact = raw.find(item => normalizePath(item.path) === parentPath);
+        if (!exact || exact.markdown !== node.data.artifact.markdown || !leafArtifactPathSet(raw).has(parentPath)) throw new Error('tiinex.authoring.selected-leaf-changed');
+        const selected = this.localOutgoingWorkspaceForChoice(fresh);
+        const workspace = selected || this.workspaceFromLocalChoice(fresh);
+        await this.showArtifactAuthoring(workspace,'tiinex.handoff.v1',{ path:parentPath, markdown:exact.markdown, schemaId:exact.schemaId, workspaceId:fresh.workspaceId, root:fresh.root, reference:parentPath },{ attachAvailable:Boolean(selected), attachDefault:Boolean(selected), targetDirectory:path.posix.dirname(parentPath) });
+      } catch (error) { await vscode.window.showErrorMessage(`Tiinex New Handoff: ${shortMessage(error)}`); }
+      finally { await runtime.dispose(); }
       return;
     }
 
@@ -4710,10 +5238,119 @@ Tiinex will open a dedicated temporary multi-root workspace in a new VS Code win
     await this.showArtifactAuthoring(workspace, 'tiinex.handoff.v1', parentArtifact, { attachAvailable: Boolean(selectedOutgoing), attachDefault: Boolean(selectedOutgoing) });
   }
 
+  private async convertConversationWorkspace(node?: OperatorNode): Promise<void> {
+    const direct = this.standaloneIncoming.get(node?.data.packagePath || '');
+    if (!direct || !await this.confirmReplaceOutgoing()) return;
+    try {
+      const runtime = await prepareHostCoreRuntime(this.extensionPath, (vscode.workspace.workspaceFolders || []).map(folder => folder.uri.fsPath));
+      try {
+        const choice = await qualifyStandaloneRoot(runtime,direct.choice.root);
+        if (choice.workspaceId !== direct.choice.workspaceId || choice.workspaceTargetPath !== direct.choice.workspaceTargetPath) throw new Error('tiinex.conversation.source-changed');
+        const artifacts = (await indexLocalWorkspace(choice.root,choice.workspaceId)).artifacts;
+        invalidateArtifactAuthoringCatalog(this.extensionPath,choice.root);
+        const catalog = await loadArtifactAuthoringCatalog(this.extensionPath,choice.root);
+        const qualifiedPaths = new Set(catalog.parents.filter(item => item.role === 'loaded-leaf-candidate').map(item => normalizePath(item.path)));
+        const leaves = conversationLeaves(artifacts).filter(item => qualifiedPaths.has(normalizePath(item.path)));
+        if (!leaves.length) throw new Error('No qualified Conversation leaf is available.');
+        const leaf = leaves.length === 1 ? leaves[0] : (await vscode.window.showQuickPick(leaves.map(item => ({label:item.title,detail:item.path,item})),{title:'Convert into Handoff Package · Conversation leaf',ignoreFocusOut:true}))?.item;
+        if (!leaf) return;
+        const carriers = nearestConversationCarrier(artifacts,leaf);
+        const selected = carriers.length === 1 ? carriers[0] : carriers.length ? (await vscode.window.showQuickPick(carriers,{title:'Choose the preceding captured carrier',ignoreFocusOut:true})) : '';
+        if (selected === undefined) return;
+        let parentPath = '', prefix = '', dimension = '', name = '', majorReason = '';
+        let topology = { routePointer:'', routeId:'', ordinal:0, consolidation:false };
+        let parent: IncomingState | undefined;
+        if (selected) {
+          parentPath = path.resolve(choice.root, selected);
+          const actual = await realpath(parentPath);
+          if (!sameRepositoryRoot(actual,parentPath) || !repositoryContainsPath(choice.root,actual)) throw new Error('tiinex.conversation.carrier-outside-source');
+          parent = await this.qualifyIncoming(parentPath);
+          prefix = String(parent.orientation.carrierLineage?.prefix || '');
+          dimension = String(parent.orientation.carrierLineage?.dimension || '');
+          if (!prefix || !dimension) throw new Error('tiinex.conversation.carrier-lineage-unavailable');
+          this.outgoingRetainedCarriers.set(parentPath,parent);
+          const selectedTopology = await this.pickOutgoingParentTopology(parentPath);
+          if (!selectedTopology) { this.outgoingRetainedCarriers.delete(parentPath); return; }
+          topology = selectedTopology;
+          name = await this.projectOutgoingTransportName(parentPath,'continuation',topology.ordinal);
+        } else {
+          const entered = await vscode.window.showInputBox({title:'Convert into Handoff Package · New carrier prefix',prompt:'No preceding carrier is linked in this Conversation lineage.',value:rootOutgoingPrefix(choice.workspaceId),ignoreFocusOut:true});
+          if (!entered?.trim()) return;
+          prefix = rootOutgoingPrefix(entered);
+          const allocation = await this.resolveRootOutgoingAllocation(prefix);
+          dimension = allocation.state === 'ready' ? allocation.dimension : '001';
+          name = `${prefix}-${dimension}`;
+          majorReason = 'VS Code requested a new carrier Major for this Conversation prefix';
+        }
+        const source = this.workspaceFromLocalChoice(choice);
+        source.standaloneSource = direct.candidate.source;
+        source.standaloneKind = direct.candidate.kind;
+        source.sourceLabel = direct.candidate.kind === 'archive' ? 'Standalone ZIP · snapshot' : 'Standalone directory';
+        const workspaces: OutgoingWorkspace[] = (parent?.index.workspaces || []).filter(w => w.workspaceId !== choice.workspaceId).map(w => ({workspaceId:w.workspaceId,label:w.label || w.workspaceId,root:'',repository:w.repository,ref:w.ref,source:'incoming',sourceKey:`incoming:${parentPath}:${w.workspaceId}`,sourceLabel:parent!.index.filename,packagePath:parentPath,archivePath:w.archivePath,payloadIncluded:Boolean(w.archivePath),sourceQualification:'qualified'}));
+        workspaces.push(source);
+        this.outgoing = {name,carrierPrefix:prefix,packageParentPath:parentPath,packageParentDimension:dimension,packageParentRoutePointer:topology.routePointer,packageParentRouteId:topology.routeId,packageParentOrdinal:topology.ordinal,packageConsolidation:topology.consolidation,packageMajorReason:majorReason,workspaces,drafts:[],conversationParent:{workspaceId:choice.workspaceId,sourceKey:source.sourceKey,path:normalizePath(leaf.path),digest:exactHandoffSha256(leaf.markdown)}};
+        this.invalidateOutgoingDerivedState();
+        this.outgoingProvider.refresh(); await this.updateUiContexts(); await this.revealOutgoingPanel();
+      } finally { await runtime.dispose(); }
+    } catch (error) { await vscode.window.showErrorMessage(`Tiinex Convert blocked: ${shortMessage(error)}`); }
+  }
+
+  private async newStandaloneHandoff(node: OperatorNode): Promise<void> {
+    const direct = this.standaloneIncoming.get(node.data.packagePath || '');
+    if (!direct || direct.candidate.kind !== 'directory') return;
+    const selected = this.localOutgoingWorkspaceForChoice(direct.choice);
+    const workspace = selected || this.workspaceFromLocalChoice(direct.choice);
+    await this.newHandoffFromWorkspaceLeaf(workspace);
+  }
+
+  private async newHandoffFromWorkspaceLeaf(workspace: OutgoingWorkspace): Promise<void> {
+    try {
+      if (workspace.source !== 'local' || workspace.standaloneKind === 'archive') {
+        await vscode.window.showInformationMessage('Choose a writable Local Workspace representation before authoring. Import the ZIP if necessary.'); return;
+      }
+      const runtime = await prepareHostCoreRuntime(this.extensionPath, (vscode.workspace.workspaceFolders || []).map(folder => folder.uri.fsPath));
+      try {
+        const fresh = await qualifyStandaloneRoot(runtime,workspace.root);
+        if (fresh.workspaceId !== workspace.workspaceId || fresh.workspaceTargetPath !== workspace.workspaceTargetPath) throw new Error('tiinex.authoring.workspace-source-changed');
+        invalidateArtifactAuthoringCatalog(this.extensionPath,workspace.root);
+        const catalog = await loadArtifactAuthoringCatalog(this.extensionPath,workspace.root);
+        const raw = (await indexLocalWorkspace(workspace.root,workspace.workspaceId)).artifacts;
+        const leaves = leafArtifactPathSet(raw);
+        const candidates = catalog.parents.filter(item => item.role === 'loaded-leaf-candidate' && leaves.has(normalizePath(item.path))).map(item => ({ label:item.title || path.basename(item.path), detail:item.path, parent:item }));
+        if (!candidates.length) { await vscode.window.showInformationMessage('No Core-qualified current lineage leaf is available.'); return; }
+        const preferred = this.outgoing?.conversationParent;
+        // A Convert selection is a specific Parent, not a suggestion. The
+        // user may explicitly switch representations in Outgoing, but the
+        // same exact qualified leaf must still be present. Never fall back to
+        // another leaf (including Workspace or collection roots).
+        const bound = preferred?.workspaceId === workspace.workspaceId ? preferred : undefined;
+        const chosen = bound ? candidates.find(item => normalizePath(item.parent.path) === bound.path && raw.some(a => normalizePath(a.path) === bound.path && exactHandoffSha256(a.markdown) === bound.digest)) : undefined;
+        if (bound && !chosen) {
+          await vscode.window.showWarningMessage('The selected Conversation Parent is no longer a current exact leaf in this source. Choose the intended leaf directly in Lineage.');
+          return;
+        }
+        // On a standalone Conversation Workspace root, offer the actual
+        // Conversation leaves, not its unrelated Workspace/collection leaves.
+        // The general per-leaf action still allows other qualified artifacts.
+        const conversationPaths = new Set(conversationLeaves(raw).map(item => normalizePath(item.path)));
+        const conversationCandidates = candidates.filter(item => conversationPaths.has(normalizePath(item.parent.path)));
+        const eligible = conversationPaths.size ? conversationCandidates : candidates;
+        if (!eligible.length) { await vscode.window.showInformationMessage('No Core-qualified current Conversation leaf is available.'); return; }
+        const selected = chosen || (eligible.length === 1 ? eligible[0] : await vscode.window.showQuickPick(eligible,{title:`New Handoff · ${workspace.label} · Choose Parent leaf`,ignoreFocusOut:true}));
+        if (!selected) return;
+        const parentPath = normalizePath(selected.parent.path);
+        const exact = raw.find(item => normalizePath(item.path) === parentPath);
+        if (!exact) throw new Error('tiinex.authoring.selected-leaf-changed');
+        await this.showArtifactAuthoring(workspace,'tiinex.handoff.v1',{path:parentPath,markdown:exact.markdown,schemaId:exact.schemaId,workspaceId:workspace.workspaceId,root:workspace.root,reference:parentPath},{attachAvailable:Boolean(this.localOutgoingWorkspaceForChoice(fresh)),attachDefault:Boolean(this.localOutgoingWorkspaceForChoice(fresh)),targetDirectory:path.posix.dirname(parentPath)});
+      } finally { await runtime.dispose(); }
+    } catch (error) { await vscode.window.showErrorMessage(`Tiinex New Handoff: ${shortMessage(error)}`); }
+  }
+
   private async newOutgoingHandoff(workspaceId: string): Promise<void> {
     if (!this.outgoing) return;
     const workspace = this.outgoing.workspaces.find((item) => item.workspaceId === workspaceId);
     if (!workspace) return;
+    if (workspace.standaloneSource || this.outgoing.conversationParent?.workspaceId === workspaceId) { await this.newHandoffFromWorkspaceLeaf(workspace); return; }
     const root = await this.ensureOutgoingAuthoringRoot(workspace);
     const catalog = await loadArtifactAuthoringCatalog(this.extensionPath, root);
     const schema = await this.pickArtifactSchema(catalog, 'tiinex.handoff.v1');
@@ -4845,6 +5482,8 @@ Tiinex will open a dedicated temporary multi-root workspace in a new VS Code win
         workspace = this.outgoing.workspaces.find((item) =>
           item.workspaceId === node.data.workspaceId && item.source === 'incoming' && Boolean(packagePath) && Boolean(item.packagePath) && path.resolve(item.packagePath!) === path.resolve(packagePath)
         );
+        const direct = node.data.section === 'incoming' ? this.standaloneIncoming.get(packagePath) : undefined;
+        if (!workspace && direct) workspace = this.localOutgoingWorkspaceForChoice(direct.choice);
         if (!workspace) {
           const local = await this.localLeafContext(node.data.workspaceId);
           const localArtifact = local?.byPath.get(normalizePath(node.data.artifact.path));
@@ -4855,7 +5494,7 @@ Tiinex will open a dedicated temporary multi-root workspace in a new VS Code win
           const accepted = await vscode.window.showInformationMessage('This Handoff Workspace is not selected in Outgoing. Select its source now?', 'Select Outgoing Workspaces', 'Cancel');
           if (accepted !== 'Select Outgoing Workspaces') return;
           if (!await this.selectOutgoingWorkspaces({ kind: 'incoming', packagePath })) return;
-          workspace = this.outgoing?.workspaces.find((item) => item.workspaceId === node.data.workspaceId && item.source === 'incoming' && Boolean(item.packagePath) && path.resolve(item.packagePath!) === path.resolve(packagePath));
+          workspace = direct ? this.localOutgoingWorkspaceForChoice(direct.choice) : this.outgoing?.workspaces.find((item) => item.workspaceId === node.data.workspaceId && item.source === 'incoming' && Boolean(item.packagePath) && path.resolve(item.packagePath!) === path.resolve(packagePath));
         }
       }
       if (!workspace) {
@@ -5041,9 +5680,6 @@ The Handoff can remain schema-valid, but Core can materialize semantic endpoint 
     if (!await this.validateOutgoingPayloadPlanForPackaging()) return;
     const routes = this.outgoing.drafts.filter((item) => item.writtenPath && item.routeIncluded);
     if (routes.length && !await this.confirmPartialEndpointPackaging(routes)) return;
-    const incomingWorkspaceSources: IncomingPackageWorkspaceSource[] = this.outgoing.workspaces
-      .filter((item) => item.source === 'incoming' && item.packagePath && item.archivePath)
-      .map((item) => ({ workspaceId: item.workspaceId, packagePath: item.packagePath!, archivePath: item.archivePath! }));
     const workspaceIds = this.outgoing.workspaces.map((item) => item.workspaceId);
 
     if (!routes.length) {
@@ -5062,7 +5698,7 @@ The Handoff can remain schema-valid, but Core can materialize semantic endpoint 
             const heartbeat = progressHeartbeat(progress);
             try {
               heartbeat.report('Qualifying selected Workspace sources…');
-              const workspaceSourceOverrides = await this.qualifiedOutgoingWorkspaceSourceOverrides();
+              const { workspaceSourceOverrides, incomingWorkspaceSources } = await this.qualifiedOutgoingWorkspaceSources();
               const parentDimension = this.incomingCarrierDimension();
               const expectedCarrierDimension = this.outgoing?.packageMajorReason
                 ? carrierMajorDimensionFromLabel(this.outgoing.name)
@@ -5080,6 +5716,7 @@ The Handoff can remain schema-valid, but Core can materialize semantic endpoint 
                 outputDirectory,
                 expectedCarrierDimension,
                 expectedCarrierFilename: this.outgoingProjectedBaseFilename(),
+                reviewWorkspaceCarrier: this.standaloneArchiveReview(),
                 reportProgress: (message) => heartbeat.report(message)
               });
             } finally { heartbeat.dispose(); }
@@ -5101,8 +5738,9 @@ The Handoff can remain schema-valid, but Core can materialize semantic endpoint 
         await this.showPreparedTransportTab(built.outputPath, 'unknown');
         if (transportWarning) await vscode.window.showWarningMessage(`Tiinex carrier was packed successfully, but Transport qualification needs attention: ${transportWarning}`);
       } catch (error) {
-        await vscode.window.showErrorMessage(`Tiinex Outgoing package blocked: ${shortMessage(error)}`, 'Open Workspace', 'Show Details').then(async (choice: string | undefined) => {
-          if (choice === 'Open Workspace') await this.openOutgoingWorkspaceArtifactForRepair();
+        await vscode.window.showErrorMessage(`Tiinex Outgoing package blocked: ${/workspace\.(?:sibling-dimension-invalid|archive-coordinate-mismatch)/i.test(String(error)) ? presentOperatorError(error).summary : shortMessage(error)}`, 'Select Workspaces', 'Open Workspace', 'Show Details').then(async (choice: string | undefined) => {
+          if (choice === 'Select Workspaces') await this.selectOutgoingWorkspaces();
+          else if (choice === 'Open Workspace') await this.openOutgoingWorkspaceArtifactForRepair();
           else if (choice === 'Show Details') await vscode.window.showErrorMessage(String(error instanceof Error ? error.stack || error.message : error), { modal: true });
         });
       } finally {
@@ -5127,7 +5765,7 @@ The Handoff can remain schema-valid, but Core can materialize semantic endpoint 
           const heartbeat = progressHeartbeat(progress);
           try {
             heartbeat.report('Qualifying selected Workspace sources…');
-            const workspaceSourceOverrides = await this.qualifiedOutgoingWorkspaceSourceOverrides();
+            const { workspaceSourceOverrides, incomingWorkspaceSources } = await this.qualifiedOutgoingWorkspaceSources();
             const discoveryWorkspaceSourceOverrides = await this.qualifiedOpenWorkspaceSourceOverrides();
             return await buildHandoffPackageFromForm(this.extensionPath, {
               routeId: routeChoiceKeyForHandoff(mechanicalAnchor.draft.workspaceId, mechanicalAnchor.draft.path),
@@ -5144,6 +5782,7 @@ The Handoff can remain schema-valid, but Core can materialize semantic endpoint 
               discoveryWorkspaceSourceOverrides,
               outputDirectory,
               expectedCarrierFilename: this.outgoingProjectedBaseFilename(mechanicalAnchor),
+              reviewWorkspaceCarrier: this.standaloneArchiveReview(),
               reportProgress: (message) => { heartbeat.report(message); recordExtensionHostAcceptanceEvent('pack-progress', { message }); }
             });
           } finally { heartbeat.dispose(); }
@@ -5167,8 +5806,9 @@ The Handoff can remain schema-valid, but Core can materialize semantic endpoint 
     } catch (error) {
       recordExtensionHostAcceptanceEvent('pack-blocked', { message: shortMessage(error) });
       if (!extensionHostAcceptanceEnabled()) {
-        await vscode.window.showErrorMessage(`Tiinex Outgoing package blocked: ${shortMessage(error)}`, 'Show Details').then(async (choice: string | undefined) => {
-          if (choice === 'Show Details') await vscode.window.showErrorMessage(String(error instanceof Error ? error.stack || error.message : error), { modal: true });
+        await vscode.window.showErrorMessage(`Tiinex Outgoing package blocked: ${/workspace\.(?:sibling-dimension-invalid|archive-coordinate-mismatch)/i.test(String(error)) ? presentOperatorError(error).summary : shortMessage(error)}`, 'Select Workspaces', 'Show Details').then(async (choice: string | undefined) => {
+          if (choice === 'Select Workspaces') await this.selectOutgoingWorkspaces();
+          else if (choice === 'Show Details') await vscode.window.showErrorMessage(String(error instanceof Error ? error.stack || error.message : error), { modal: true });
         });
       }
     } finally {
@@ -5263,7 +5903,7 @@ The Handoff can remain schema-valid, but Core can materialize semantic endpoint 
   }
 
   private defaultIncomingReturnRole(workspaceId: string): string {
-    const incoming = this.incomingState(this.outgoing?.packageParentPath || '');
+    const incoming = this.incomingState(this.outgoing?.packageParentPath || '') || (this.outgoing?.packageParentPath ? this.outgoingRetainedCarriers.get(path.resolve(this.outgoing.packageParentPath)) : undefined);
     if (!this.outgoing?.packageParentPath || !incoming) return '';
     const routes = qualifiedRoutes(incoming.orientation);
     const local = routes.filter((route) => route.workspaceId === workspaceId);
@@ -5272,7 +5912,7 @@ The Handoff can remain schema-valid, but Core can materialize semantic endpoint 
   }
 
   private defaultIncomingParent(workspaceId: string): { path: string; markdown: string } | null {
-    const incoming = this.incomingState(this.outgoing?.packageParentPath || '');
+    const incoming = this.incomingState(this.outgoing?.packageParentPath || '') || (this.outgoing?.packageParentPath ? this.outgoingRetainedCarriers.get(path.resolve(this.outgoing.packageParentPath)) : undefined);
     if (!this.outgoing?.packageParentPath || !incoming) return null;
     const routes = qualifiedRoutes(incoming.orientation).filter((route) => route.workspaceId === workspaceId);
     if (routes.length !== 1) return null;
@@ -5281,16 +5921,23 @@ The Handoff can remain schema-valid, but Core can materialize semantic endpoint 
     return artifact ? { path: artifact.path, markdown: artifact.markdown } : null;
   }
 
-  private async carrier(packagePath: string): Promise<IndexedCarrierPackage> {
+  private async carrier(packagePath: string, qualifyIdentity = true): Promise<IndexedCarrierPackage> {
     const resolved = path.resolve(packagePath);
     const existing = this.carrierCache.get(resolved);
     if (existing) {
       try {
         const current = await stat(resolved);
-        if (current.isFile() && current.mtimeMs === existing.mtimeMs && current.size === existing.bytes) return existing;
+        if (current.isFile() && current.mtimeMs === existing.mtimeMs && current.size === existing.bytes && (!qualifyIdentity || existing.workspaceIdentityQualified)) return existing;
       } catch { /* re-index below so the canonical error is surfaced */ }
     }
-    const indexed = await indexCarrierPackage(resolved);
+    let indexed = await indexCarrierPackage(resolved);
+    if (qualifyIdentity) {
+      const runtime = await prepareHostCoreRuntime(this.extensionPath, (vscode.workspace.workspaceFolders || []).map(folder => folder.uri.fsPath), nodeExecutable());
+      try {
+        const orientation = await orientPackage(runtime, resolved);
+        indexed = await bindQualifiedCarrierWorkspaces(indexed, orientation.workspaces || []);
+      } finally { await runtime.dispose(); }
+    }
     this.carrierCache.set(resolved, indexed);
     return indexed;
   }
@@ -5513,6 +6160,8 @@ The Handoff can remain schema-valid, but Core can materialize semantic endpoint 
       return index ? this.filterDeltaArtifacts('discovery', index, workspaceId, artifacts) : artifacts;
     }
     if (section === 'incoming') {
+      const standalone = this.standaloneIncoming.get(packagePath);
+      if (standalone) return (await indexLocalWorkspace(standalone.choice.root,workspaceId)).artifacts;
       const index = this.incomingState(packagePath)?.index || null;
       const artifacts = index?.workspaces.find((item) => item.workspaceId === workspaceId)?.artifacts || [];
       return index ? this.filterDeltaArtifacts('incoming', index, workspaceId, artifacts) : artifacts;
@@ -5521,7 +6170,7 @@ The Handoff can remain schema-valid, but Core can materialize semantic endpoint 
     if (!workspace) return [];
     if (workspace.stagedRoot) return (await indexLocalWorkspace(workspace.stagedRoot, workspaceId)).artifacts;
     if (workspace.source === 'incoming' && workspace.packagePath) {
-      return this.incomingState(workspace.packagePath)?.index.workspaces.find((item) => item.workspaceId === workspaceId)?.artifacts || [];
+      return (this.incomingState(workspace.packagePath) || this.outgoingRetainedCarriers.get(path.resolve(workspace.packagePath)))?.index.workspaces.find((item) => item.workspaceId === workspaceId)?.artifacts || [];
     }
     if (!workspace.root) return [];
     return (await indexLocalWorkspace(workspace.root, workspaceId)).artifacts;
@@ -5529,6 +6178,8 @@ The Handoff can remain schema-valid, but Core can materialize semantic endpoint 
 
   private async workspaceFiles(section: OperatorSection, workspaceId: string, packagePath = ''): Promise<IndexedWorkspaceFile[]> {
     if (section === 'discovery' || section === 'incoming') {
+      const standalone = section === 'incoming' ? this.standaloneIncoming.get(packagePath) : undefined;
+      if (standalone) return indexLocalWorkspaceFiles(standalone.choice.root);
       const index = section === 'discovery' ? (packagePath ? await this.carrier(packagePath) : null) : (this.incomingState(packagePath)?.index || null);
       const files = index?.workspaces.find((item) => item.workspaceId === workspaceId)?.files || [];
       if (!index || !this.delta(section)) return files;
@@ -5541,7 +6192,7 @@ The Handoff can remain schema-valid, but Core can materialize semantic endpoint 
     if (!workspace) return [];
     if (workspace.stagedRoot) return indexLocalWorkspaceFiles(workspace.stagedRoot);
     if (workspace.source === 'incoming' && workspace.packagePath) {
-      return this.incomingState(workspace.packagePath)?.index.workspaces.find((item) => item.workspaceId === workspaceId)?.files || [];
+      return (this.incomingState(workspace.packagePath) || this.outgoingRetainedCarriers.get(path.resolve(workspace.packagePath)))?.index.workspaces.find((item) => item.workspaceId === workspaceId)?.files || [];
     }
     if (!workspace.root) return [];
     return indexLocalWorkspaceFiles(workspace.root);
@@ -5549,6 +6200,7 @@ The Handoff can remain schema-valid, but Core can materialize semantic endpoint 
 
   private workspacePayloadIncluded(section: OperatorSection, workspaceId: string, packagePath = ''): boolean {
     if (section === 'incoming') {
+      if (this.standaloneIncoming.has(packagePath)) return true;
       return Boolean(this.incomingState(packagePath)?.index.workspaces.find((item) => item.workspaceId === workspaceId)?.archivePath);
     }
     if (section === 'discovery') {
@@ -5827,6 +6479,8 @@ The Handoff can remain schema-valid, but Core can materialize semantic endpoint 
     const artifact = node.data.artifact;
     if (!artifact) return;
     try {
+      const standalone = node.data.section === 'incoming' ? this.standaloneIncoming.get(node.data.packagePath || '') : undefined;
+      if (standalone) { await this.openStandaloneMarkdown(standalone.choice, artifact.path, artifactPrefersMarkdownPreview(artifact.path,artifact.kind)); return; }
       if (node.data.section === 'incoming' || node.data.section === 'discovery') {
         const index = node.data.section === 'incoming'
           ? this.incomingState(node.data.packagePath || '')?.index || null
@@ -5847,6 +6501,11 @@ The Handoff can remain schema-valid, but Core can materialize semantic endpoint 
           await this.openCarrierMarkdown(index, artifact.workspaceId, artifact.path, artifactPrefersMarkdownPreview(artifact.path, artifact.kind));
           return;
         }
+        if (workspace.standaloneKind === 'archive' && workspace.root) {
+          const direct = this.standaloneIncoming.get(workspace.standaloneSource || '');
+          if (!direct) throw new Error('tiinex.material.source-unavailable');
+          await this.openStandaloneMarkdown(direct.choice,artifact.path,artifactPrefersMarkdownPreview(artifact.path,artifact.kind)); return;
+        }
         if (workspace.root) {
           await this.openLocalMarkdown(workspace.root, artifact.path, artifactPrefersMarkdownPreview(artifact.path, artifact.kind));
           return;
@@ -5863,6 +6522,8 @@ The Handoff can remain schema-valid, but Core can materialize semantic endpoint 
     const filePath = normalizePath(node.data.filePath || '');
     if (!workspaceId || !filePath || !/\.md$/i.test(filePath)) return;
     try {
+      const standalone = node.data.section === 'incoming' ? this.standaloneIncoming.get(node.data.packagePath || '') : undefined;
+      if (standalone) { await this.openStandaloneMarkdown(standalone.choice,filePath,artifactPrefersMarkdownPreview(filePath)); return; }
       if (node.data.section === 'incoming' || node.data.section === 'discovery') {
         const index = node.data.section === 'incoming'
           ? this.incomingState(node.data.packagePath || '')?.index || null
@@ -5881,6 +6542,11 @@ The Handoff can remain schema-valid, but Core can materialize semantic endpoint 
         const index = this.incomingState(workspace.packagePath)?.index || await this.carrier(workspace.packagePath);
         await this.openCarrierMarkdown(index, workspaceId, filePath, artifactPrefersMarkdownPreview(filePath));
         return;
+      }
+      if (workspace.standaloneKind === 'archive' && workspace.root) {
+        const direct = this.standaloneIncoming.get(workspace.standaloneSource || '');
+        if (!direct) throw new Error('tiinex.material.source-unavailable');
+        await this.openStandaloneMarkdown(direct.choice,filePath,artifactPrefersMarkdownPreview(filePath)); return;
       }
       if (workspace.root) {
         await this.openLocalMarkdown(workspace.root, filePath, artifactPrefersMarkdownPreview(filePath));
@@ -5906,6 +6572,16 @@ The Handoff can remain schema-valid, but Core can materialize semantic endpoint 
     }
     const document = await vscode.workspace.openTextDocument(uri);
     await vscode.window.showTextDocument(document, { preview: false, preserveFocus: false });
+  }
+
+  private async openStandaloneMarkdown(choice: PackageWorkspaceChoice, filePath: string, preferPreview = false): Promise<void> {
+    const uri = await this.materialProvider.uriForStandalone(choice.root,choice.workspaceId,filePath);
+    if (preferPreview) {
+      try { await vscode.commands.executeCommand('markdown.showPreview',uri); await vscode.commands.executeCommand('workbench.action.keepEditor'); return; }
+      catch { /* Fall back to the same read-only material. */ }
+    }
+    const document = await vscode.workspace.openTextDocument(uri);
+    await vscode.window.showTextDocument(document,{preview:false,preserveFocus:false});
   }
 
   private async openCarrierMarkdown(index: IndexedCarrierPackage, workspaceId: string, filePath: string, preferPreview = false): Promise<void> {

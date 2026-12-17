@@ -121,7 +121,7 @@
       },
       {
         "command": "tiinex.discovery.selectFolder",
-        "title": "Tiinex: Select Discovery Folder",
+        "title": "Tiinex: Select Packages Discovery Folder",
         "icon": "$(folder-opened)"
       },
       {
@@ -314,7 +314,7 @@
       },
       {
         "command": "tiinex.outgoing.selectFolder",
-        "title": "Tiinex: Select Outgoing Folder",
+        "title": "Tiinex: Select Outgoing Directory",
         "icon": "$(folder-opened)"
       },
       {
@@ -424,6 +424,61 @@
         "command": "tiinex.agent.previewRoleSync",
         "title": "Tiinex: Preview Role as Agent",
         "icon": "$(robot)"
+      },
+      {
+        "command": "tiinex.discoveryWorkspaces.selectFolder",
+        "title": "Tiinex: Select Workspaces Discovery Folder",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "tiinex.discoveryWorkspaces.clear",
+        "title": "Tiinex: Clear Workspace Discovery",
+        "icon": "$(clear-all)"
+      },
+      {
+        "command": "tiinex.discoveryWorkspaces.refresh",
+        "title": "Tiinex: Refresh Workspace Discovery",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "tiinex.discoveryWorkspaces.pack",
+        "title": "Tiinex: Pack Workspaces",
+        "icon": "$(package)"
+      },
+      {
+        "command": "tiinex.discoveryWorkspaces.close",
+        "title": "Tiinex: Close Discovery Workspace",
+        "icon": "$(close)"
+      },
+      {
+        "command": "tiinex.discoveryWorkspaces.setIncoming",
+        "title": "Tiinex: Receive Workspace",
+        "icon": "$(arrow-down)"
+      },
+      {
+        "command": "tiinex.incoming.receiveWorkspace",
+        "title": "Tiinex: Open Directory / ZIP",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "tiinex.incoming.importWorkspace",
+        "title": "Tiinex: Import",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "tiinex.incoming.openWorkspaceFolder",
+        "title": "Tiinex: Open Workspace Folder",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "tiinex.incoming.convertWorkspace",
+        "title": "Tiinex: Convert into Handoff Package",
+        "icon": "$(package)"
+      },
+      {
+        "command": "tiinex.discoveryWorkspaces.displayOptions",
+        "title": "Tiinex: Workspace Discovery Display Options",
+        "icon": "$(settings)"
       }
     ],
     "configuration": {
@@ -446,12 +501,27 @@
             "yes"
           ],
           "default": "no",
-          "description": "Automatically clear old Discovery entries on startup before scanning the selected discovery folder. This only affects what Discovery shows, not Receive/landing."
+          "description": "Automatically clear existing entries in both Discovery views on startup. New or modified sources reappear. This only affects Discovery, not Receive/landing."
         },
         "tiinex.discovery.latestToIncoming": {
-          "type": "boolean",
-          "default": false,
-          "description": "When Discovery finds a new latest carrier, set that carrier as Incoming after qualification. This never performs Receive/landing."
+          "type": "string",
+          "default": "never",
+          "description": "Automatically open a newly discovered latest qualified carrier in Incoming. Operator Handoff requires a qualified To endpoint matching the selected Operator Party. Never performs Receive/landing.",
+          "enum": [
+            "never",
+            "always",
+            "operator-handoff"
+          ],
+          "enumItemLabels": [
+            "Never",
+            "Always",
+            "Operator Handoff"
+          ],
+          "enumDescriptions": [
+            "Do not automatically move packages to Incoming.",
+            "Open each newly discovered latest carrier after qualification.",
+            "Open only a carrier with a qualified Handoff addressed to the selected operator."
+          ]
         },
         "tiinex.guidedEntry.showBuiltInEntries": {
           "type": "boolean",
@@ -525,6 +595,26 @@
           ],
           "default": "none",
           "description": "Delegated VS Code Tiinex operator-panel actions for future Copilot native tools only. Does not restrict ordinary authoring, Core CLI, grounding, or human panel actions."
+        },
+        "tiinex.workspaceDiscovery.folder": {
+          "type": "string",
+          "default": "",
+          "description": "Independent folder for Discovery: Workspaces. Shows directory and ZIP candidates; Core qualifies selected material on Receive or Pack."
+        },
+        "tiinex.incoming.swapTabDuringReplace": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show Explorer immediately before Replace writes, then return to Tiinex two seconds after the operation settles. Disable to leave view navigation to the user."
+        },
+        "tiinex.incoming.closePreviousPackagesWithSamePrefix": {
+          "type": "boolean",
+          "default": false,
+          "description": "Close previously open Incoming Handoff Packages with the same filename prefix after a new package has qualified. Does not delete files or change Workspaces."
+        },
+        "tiinex.workspaceDiscovery.autoRefresh": {
+          "type": "boolean",
+          "default": true,
+          "description": "Refresh Workspace Discovery when its selected directory changes. No automatic import or landing."
         }
       }
     },
@@ -532,7 +622,13 @@
       "tiinex": [
         {
           "id": "tiinex.discovery",
-          "name": "Discovery",
+          "name": "Discovery: Packages",
+          "icon": "media/tiinex.svg",
+          "visibility": "visible"
+        },
+        {
+          "id": "tiinex.discoveryWorkspaces",
+          "name": "Discovery: Workspaces",
           "icon": "media/tiinex.svg",
           "visibility": "visible"
         },
@@ -575,22 +671,22 @@
         {
           "command": "tiinex.discovery.selectFolder",
           "when": "view == tiinex.discovery",
-          "group": "navigation@7"
+          "group": "navigation@80"
         },
         {
           "command": "tiinex.discovery.clear",
           "when": "view == tiinex.discovery",
-          "group": "navigation@8"
+          "group": "navigation@50"
         },
         {
           "command": "tiinex.discovery.refresh",
           "when": "view == tiinex.discovery",
-          "group": "navigation@9"
+          "group": "navigation@90"
         },
         {
           "command": "tiinex.incoming.refresh",
           "when": "view == tiinex.incoming",
-          "group": "navigation@9"
+          "group": "navigation@90"
         },
         {
           "command": "tiinex.outgoing.new",
@@ -615,27 +711,27 @@
         {
           "command": "tiinex.outgoing.selectFolder",
           "when": "view == tiinex.outgoing",
-          "group": "navigation@7"
+          "group": "navigation@80"
         },
         {
           "command": "tiinex.outgoing.refresh",
           "when": "view == tiinex.outgoing",
-          "group": "navigation@9"
+          "group": "navigation@90"
         },
         {
           "command": "tiinex.discovery.displayOptions",
           "when": "view == tiinex.discovery",
-          "group": "navigation@4"
+          "group": "navigation@70"
         },
         {
           "command": "tiinex.incoming.displayOptions",
           "when": "view == tiinex.incoming",
-          "group": "navigation@4"
+          "group": "navigation@70"
         },
         {
           "command": "tiinex.outgoing.displayOptions",
           "when": "view == tiinex.outgoing && tiinex.outgoing.hasContext",
-          "group": "navigation@4"
+          "group": "navigation@70"
         },
         {
           "command": "tiinex.transport.buildEmptyHandoff",
@@ -650,12 +746,42 @@
         {
           "command": "tiinex.transport.refresh",
           "when": "view == tiinex.transport",
-          "group": "navigation@9"
+          "group": "navigation@90"
         },
         {
           "command": "tiinex.operator.pickParty",
-          "when": "view == tiinex.discovery",
-          "group": "navigation@10"
+          "when": "view == tiinex.incoming",
+          "group": "navigation@60"
+        },
+        {
+          "command": "tiinex.discoveryWorkspaces.selectFolder",
+          "when": "view == tiinex.discoveryWorkspaces",
+          "group": "navigation@80"
+        },
+        {
+          "command": "tiinex.discoveryWorkspaces.pack",
+          "when": "view == tiinex.discoveryWorkspaces",
+          "group": "navigation@2"
+        },
+        {
+          "command": "tiinex.discoveryWorkspaces.clear",
+          "when": "view == tiinex.discoveryWorkspaces",
+          "group": "navigation@50"
+        },
+        {
+          "command": "tiinex.discoveryWorkspaces.refresh",
+          "when": "view == tiinex.discoveryWorkspaces",
+          "group": "navigation@90"
+        },
+        {
+          "command": "tiinex.incoming.receiveWorkspace",
+          "when": "view == tiinex.incoming",
+          "group": "navigation@80"
+        },
+        {
+          "command": "tiinex.discoveryWorkspaces.displayOptions",
+          "when": "view == tiinex.discoveryWorkspaces",
+          "group": "navigation@70"
         }
       ],
       "view/item/context": [
@@ -671,7 +797,7 @@
         },
         {
           "command": "tiinex.incoming.replace",
-          "when": "view == tiinex.incoming && (viewItem == tiinex.incomingPackage || viewItem == tiinex.incomingWorkspace || viewItem == tiinex.incomingWorkspaceArchive)",
+          "when": "view == tiinex.incoming && (viewItem == tiinex.incomingPackage || viewItem == tiinex.incomingWorkspace || viewItem == tiinex.incomingWorkspaceArchive || viewItem == tiinex.incomingStandaloneMatched)",
           "group": "inline@2"
         },
         {
@@ -893,6 +1019,41 @@
           "command": "tiinex.transport.close",
           "when": "view == tiinex.transport && viewItem == tiinex.transportPackageBootstrapReplacement",
           "group": "inline@9"
+        },
+        {
+          "command": "tiinex.discoveryWorkspaces.setIncoming",
+          "when": "view == tiinex.discoveryWorkspaces && viewItem == tiinex.discoveryWorkspace",
+          "group": "inline@1"
+        },
+        {
+          "command": "tiinex.discoveryWorkspaces.close",
+          "when": "view == tiinex.discoveryWorkspaces && viewItem == tiinex.discoveryWorkspace",
+          "group": "inline@9"
+        },
+        {
+          "command": "tiinex.discoveryWorkspaces.pack",
+          "when": "view == tiinex.discoveryWorkspaces && viewItem == tiinex.discoveryWorkspace",
+          "group": "navigation@2"
+        },
+        {
+          "command": "tiinex.incoming.importWorkspace",
+          "when": "view == tiinex.incoming && (viewItem == tiinex.incomingStandaloneWorkspace || viewItem == tiinex.incomingStandaloneDirectory || viewItem == tiinex.incomingWorkspace || viewItem == tiinex.incomingWorkspaceArchive)",
+          "group": "inline@3"
+        },
+        {
+          "command": "tiinex.incoming.close",
+          "when": "view == tiinex.incoming && (viewItem == tiinex.incomingStandaloneWorkspace || viewItem == tiinex.incomingStandaloneDirectory || viewItem == tiinex.incomingStandaloneMatched || viewItem == tiinex.incomingStandaloneOpen)",
+          "group": "inline@9"
+        },
+        {
+          "command": "tiinex.incoming.openWorkspaceFolder",
+          "when": "view == tiinex.incoming && viewItem == tiinex.incomingStandaloneDirectory",
+          "group": "inline@1"
+        },
+        {
+          "command": "tiinex.incoming.convertWorkspace",
+          "when": "view == tiinex.incoming && (viewItem == tiinex.incomingStandaloneDirectory || viewItem == tiinex.incomingStandaloneWorkspace || viewItem == tiinex.incomingStandaloneMatched || viewItem == tiinex.incomingStandaloneOpen)",
+          "group": "inline@2"
         }
       ],
       "commandPalette": [

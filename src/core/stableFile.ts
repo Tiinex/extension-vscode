@@ -1,4 +1,6 @@
 import { stat } from 'node:fs/promises';
+import path from 'node:path';
+import { carrierDownloadName } from './carrierFilename';
 
 export interface StableProbeSnapshot { exists: boolean; size: number; mtimeMs: number }
 export interface StableProbeOptions { stableSamples?: number; intervalMs?: number; maxSamples?: number }
@@ -12,8 +14,7 @@ export function isDiscoverySessionEvent(observedAtMs: number, sessionStartedAtMs
 }
 
 export function isHandoffPackagePath(value: string): boolean {
-  const normalized = String(value || '').trim().toLowerCase();
-  return normalized.endsWith('.handoff-package.zip') && !/\.(?:crdownload|part|tmp)$/i.test(normalized);
+  return Boolean(carrierDownloadName(path.win32.basename(path.posix.basename(String(value || '').trim()))));
 }
 
 export async function waitForStableProbe(

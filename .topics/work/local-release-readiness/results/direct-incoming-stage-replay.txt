@@ -1,0 +1,31 @@
+{
+  "paths": [
+    ".topics/work/local-release-readiness/001-1-1-1-1-1-1-1-1-test-direct-incoming-and-operator-directed-intake.trace.md",
+    ".topics/work/local-release-readiness/001-1-1-1-1-1-1-1-qualify-direct-workspace-intake-and-operator-directed-incoming.trace.md",
+    ".topics/work/local-release-readiness/001-1-1-1-1-1-1-receive-standalone-workspaces-without-manufacturing-a-carrier.trace.md",
+    ".topics/work/local-release-readiness/results/direct-incoming-18-current-preflight.json",
+    ".topics/work/local-release-readiness/results/direct-incoming-18-manufacture.json",
+    ".topics/work/local-release-readiness/results/direct-incoming-18-older-core.json",
+    ".topics/work/local-release-readiness/results/direct-incoming-bridge.txt",
+    ".topics/work/local-release-readiness/results/direct-incoming-discovery-source.txt",
+    ".topics/work/local-release-readiness/results/direct-incoming-discovery.txt",
+    ".topics/work/local-release-readiness/results/direct-incoming-real-import-source.txt",
+    ".topics/work/local-release-readiness/results/direct-incoming-real-import.txt",
+    ".topics/work/local-release-readiness/results/direct-incoming-typecheck.txt",
+    "package.json",
+    "src/core/autoIncoming.ts",
+    "src/core/operatorError.ts",
+    "src/host/workspaceDiscovery.ts",
+    "src/host/workspaceImport.ts",
+    "src/operatorTrees.ts",
+    "src/vscode/standaloneWorkspaceIntake.ts",
+    "src/vscode/workspaceDiscoveryTree.ts",
+    "test/run.mjs"
+  ],
+  "requested": [
+    "https://github.com/Tiinex/business/blob/b9721ff160c2eb31979ecf7bdff3fc4dd3711217/.topics/initiatives/001-1-3-tiinex-tooling-project.trace.md"
+  ],
+  "state": "clean",
+  "count": 0,
+  "findings": []
+}

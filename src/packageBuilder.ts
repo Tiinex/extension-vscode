@@ -27,7 +27,7 @@ type WorkspaceSource = WorkspacePackageSourcesResult['candidates'][number] & { r
 export type RouteChoice = { id: string; pointerless: boolean; label: string; description: string; detail?: string; path?: string; from?: string; to?: string; workspaceId?: string; leaf?: boolean };
 export interface PackageWorkspaceChoice { workspaceId: string; title?: string; repository: string; ref: string; root: string; workspaceTargetPath: string; sourceKind?: string }
 export interface IncomingPackageWorkspaceSource { workspaceId: string; packagePath: string; archivePath: string }
-export interface PackageWorkspaceSourceOverride { workspaceId: string; root: string }
+export interface PackageWorkspaceSourceOverride { workspaceId: string; root: string; materialOnly?: boolean }
 export interface PackageBuilderModel { workspaces: PackageWorkspaceChoice[]; routes: RouteChoice[] }
 export interface PackageParticipantRole extends QualifiedParticipantRole {}
 export interface PackageEndpointRoleBinding {
@@ -38,7 +38,7 @@ export interface PackageEndpointRoleBinding {
   path: string;
 }
 export interface PackageRouteInput { routeId: string; participantRoles?: PackageParticipantRole[]; endpointRoles?: PackageEndpointRoleBinding[] }
-export interface PackageBuildInput { routeId: string; routeInputs?: PackageRouteInput[]; workspaceIds: string[]; carrierPrefix?: string; packageParentPath?: string; packageParentRoutePointer?: string; packageParentRouteId?: string; packageConsolidation?: boolean; packageMajorReason?: string; incomingWorkspaceSources?: IncomingPackageWorkspaceSource[]; workspaceSourceOverrides?: PackageWorkspaceSourceOverride[]; discoveryWorkspaceSourceOverrides?: PackageWorkspaceSourceOverride[]; outputDirectory?: string; expectedCarrierDimension?: string; expectedCarrierFilename?: string; reportProgress?: (message: string) => void }
+export interface PackageBuildInput { routeId: string; routeInputs?: PackageRouteInput[]; workspaceIds: string[]; carrierPrefix?: string; packageParentPath?: string; packageParentRoutePointer?: string; packageParentRouteId?: string; packageConsolidation?: boolean; packageMajorReason?: string; incomingWorkspaceSources?: IncomingPackageWorkspaceSource[]; workspaceSourceOverrides?: PackageWorkspaceSourceOverride[]; discoveryWorkspaceSourceOverrides?: PackageWorkspaceSourceOverride[]; outputDirectory?: string; expectedCarrierDimension?: string; expectedCarrierFilename?: string; reportProgress?: (message: string) => void; hostRuntimeOnly?: boolean; reviewWorkspaceCarrier?: (filename: string, workspaces: ReadonlyArray<{ workspaceId: string; archivePath: string }>) => Promise<void> }
 export interface PackageRouteRouting { routeId: string; workspaceId: string; handoffPath: string; recipientLabel?: string; text: string }
 export type PackageParticipantProjection = ParticipantProjection;
 export interface PackageBuildResult { outputPath: string; routingText: string; routeRoutingTexts: PackageRouteRouting[]; autoCopiedTransportText: boolean; routeId: string; routeIds: string[]; workspaceIds: string[] }
@@ -713,6 +713,12 @@ async function prepareSelectedCoreManufactureRuntime(extensionPath: string, inpu
     if (supplied.has(id)) throw new Error(`tiinex.package-builder.workspace-source-ambiguous:${id}`);
     supplied.add(id);
   }
+  // Standalone intake is a data operation, not consent to execute selected
+  // archive code. Use the already configured host runtime, not a Core payload.
+  if (input.hostRuntimeOnly) {
+    if (incoming.length || supplied.size !== requested.size) throw new Error('tiinex.package-builder.host-only-exact-roots-required');
+    return { runtime: await prepareHostCoreRuntime(extensionPath, openWorkspaceRoots(), nodeExecutable()), local, incoming };
+  }
   let host: Awaited<ReturnType<typeof prepareBundledRuntime>> | null = null;
   const hostRuntime = async () => host || (host = await prepareHostCoreRuntime(extensionPath, openWorkspaceRoots(), nodeExecutable()));
   try {
@@ -731,7 +737,10 @@ async function prepareSelectedCoreManufactureRuntime(extensionPath: string, inpu
     for (const candidate of local) {
       if (!candidate.root) throw new Error('tiinex.package-builder.workspace-source-override-invalid');
       try {
-        if (isCorePackageManifest(await readFile(path.join(candidate.root, 'package.json')))) localCore.push(candidate);
+        if (isCorePackageManifest(await readFile(path.join(candidate.root, 'package.json')))) {
+          if (candidate.materialOnly) throw new Error('tiinex.package-builder.standalone-core-requires-explicit-local-source');
+          localCore.push(candidate);
+        }
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
       }
@@ -964,6 +973,7 @@ export async function buildHandoffPackageFromForm(extensionPath: string, input: 
       assertExactWorkspaceSelection(built, requestedWorkspaceIds);
       const coreFilename = checkedCarrierFilename(String(built.humanOutput?.primary?.filename || ''));
       if (path.basename(built.primaryOutput.path) !== coreFilename || path.resolve(path.dirname(built.primaryOutput.path)) !== path.resolve(stage)) throw new Error('tiinex.package-builder.output-path-mismatch');
+      if (input.reviewWorkspaceCarrier) await input.reviewWorkspaceCarrier(built.primaryOutput.path, built.carrierProjection.workspaces || []);
       const routingText = String(built?.humanOutput?.normalInlineRouting?.content || '').trim();
       if (!routingText) throw new Error('tiinex.package-builder.workspace-transport-text-missing');
       reportProgress(input, 'Projecting destination filename through Core…');
@@ -1024,6 +1034,7 @@ ${receiptBlocker(built)}`);
     assertExactWorkspaceSelection(built, requestedWorkspaceIds);
     if (input.packageParentPath && !input.packageMajorReason) assertStableQualifiedCarrierAllocation(topologyPreview, built);
     assertExpectedCarrierFilename(built, String(input.expectedCarrierFilename || ''));
+    if (input.reviewWorkspaceCarrier) await input.reviewWorkspaceCarrier(built.primaryOutput.path, built.carrierProjection.workspaces || []);
     const coreFilename = qualifiedCoreCarrierFilename(built);
     const routing = String(built?.humanOutput?.normalInlineRouting?.content || '').trim();
     if (!routing) throw new Error('tiinex.package-builder.routing-text-missing');

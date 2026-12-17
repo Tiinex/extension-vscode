@@ -7,6 +7,7 @@ import { nodeProcessEnvironment, ProcessRunner, runChecked, runProcess } from '.
 import { preferredNodeExecutable } from '../host/nodeExecutable';
 import { LandingPlan, OrientResult } from './types';
 import { orderedBoundedMap } from '../core/orderedBoundedMap';
+import { readPinnedGitHubParent, PinnedParentRead } from '../parentPublication';
 
 const BOOTSTRAP_MANIFEST_ROOT = 'tiinex.bootstrap';
 const BOOTSTRAP_MANIFEST_PATH = `${BOOTSTRAP_MANIFEST_ROOT}/manifest.json`;
@@ -602,6 +603,7 @@ export async function projectWorkspaceLanding(
 }
 
 export interface SourceFrontierComparisonResult {
+  inputs?: { right?: { workspaces?: Array<{ workspaceId: string; snapshot?: { entryCount?: number; totalBytes?: number } }> } };
   status: string;
   state: string;
   mode: string;
@@ -862,6 +864,7 @@ export interface StagedValidationResult {
   stagedTiinexPaths: string[];
   ignoredStagedPaths: string[];
   closurePaths: string[];
+  parentRepositoryTargets?: string[];
   findings: Array<{ severity: string; code: string; message: string; context?: unknown }>;
   blockingFindingCount: number;
 }
@@ -913,13 +916,24 @@ export async function projectOperatorContext(runtime: PackageRuntime, roots: str
   }
 }
 
-export async function projectStagedValidation(runtime: PackageRuntime, root: string, stagedPaths: string[], runner: ProcessRunner = runProcess): Promise<StagedValidationResult> {
+export async function projectStagedValidation(runtime: PackageRuntime, root: string, stagedPaths: string[], runner: ProcessRunner = runProcess, readParent: (target: string) => Promise<PinnedParentRead | null> = readPinnedGitHubParent): Promise<StagedValidationResult> {
   if (!root) throw new Error('tiinex.staged-validation.root-required');
   const scratch = await mkdtemp(path.join(os.tmpdir(), 'tiinex-vscode-staged-validation-'));
   try {
     const stagedPath = path.join(scratch, 'staged.json');
     await writeFile(stagedPath, JSON.stringify({ stagedPaths }), 'utf8');
-    return await runTiinexJson<StagedValidationResult>(runtime, ['project-staged-validation', root, '--staged', stagedPath, '--compact'], runner);
+    const args = ['project-staged-validation', root, '--staged', stagedPath, '--compact'];
+    const initial = await runTiinexJson<StagedValidationResult>(runtime, args, runner);
+    // Core identifies the required closure; do not crawl unrelated files or
+    // invent a recovery route from a filename. Reuse the editor's exact read.
+    if (initial.status === 'ready' && initial.state !== 'blocked' && initial.blockingFindingCount === 0) return initial;
+    const targets = [...new Set(initial.parentRepositoryTargets || [])];
+    if (!targets.length) return initial;
+    const reads = (await orderedBoundedMap(targets, 4, target => readParent(target))).filter((read): read is PinnedParentRead => read !== null);
+    if (!reads.length) return initial;
+    const readPath = path.join(scratch, 'parent-repository-reads.json');
+    await writeFile(readPath, JSON.stringify(reads), 'utf8');
+    return await runTiinexJson<StagedValidationResult>(runtime, [...args, '--parent-repository-reads', readPath], runner);
   } finally {
     await rm(scratch, { recursive: true, force: true });
   }
@@ -1263,6 +1277,8 @@ export interface WorkspacePartyCatalogCandidate {
   schemaId: string;
   reference: string;
   qualification: string;
+  assignmentQualification?: 'qualified' | 'unresolved';
+  assignmentModes?: readonly string[];
   sourceKind: 'local' | 'carried';
   sourceCoordinate: string;
 }

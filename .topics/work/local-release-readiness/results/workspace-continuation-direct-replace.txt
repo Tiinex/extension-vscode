@@ -1,0 +1,32 @@
+PASS real Conversation leaf selection, no fabricated predecessor
+Tiinex Incoming runtime prepared in 5 ms
+Tiinex Workspace source discovery: 1 roots, 1 qualified Workspaces in 1002 ms (runtime preparation 0 ms; legacy independent subprocesses, concurrency 3; per-root min 1002 ms, p95 1002 ms, max 1002 ms)
+Tiinex Incoming 111 comparison: 1575 ms
+Tiinex Incoming 111 snapshot materialization and qualification: 986 ms
+Tiinex Incoming 111 local qualification and Git state: 726 ms
+Tiinex Incoming 111 local inventory and ignored-path check: 4 ms
+Tiinex Incoming 111 mutation precondition: 21 ms
+Tiinex Incoming 111 plan (including any operator decisions): 762 ms
+Tiinex Incoming 111 apply: 43 ms
+Tiinex Incoming 111 stage: 0 ms
+PASS direct Replace true: all original 51 files plus probe file exact, ignored bytes + Git HEAD unchanged; [{"name":"workbench.view.explorer","at":1797521705102,"content":"old-local"},{"name":"revealInExplorer","at":1797521705103,"content":"old-local"},{"name":"workbench.view.extension.tiinex","at":1797521707138,"content":"incoming"}]
+Tiinex Incoming runtime prepared in 2 ms
+Tiinex Workspace source discovery: 1 roots, 1 qualified Workspaces in 759 ms (runtime preparation 0 ms; legacy independent subprocesses, concurrency 3; per-root min 759 ms, p95 759 ms, max 759 ms)
+Tiinex Incoming 111 comparison: 1447 ms
+Tiinex Incoming 111 snapshot materialization and qualification: 857 ms
+Tiinex Incoming 111 local qualification and Git state: 750 ms
+Tiinex Incoming 111 local inventory and ignored-path check: 5 ms
+Tiinex Incoming 111 mutation precondition: 19 ms
+Tiinex Incoming 111 plan (including any operator decisions): 783 ms
+Tiinex Incoming 111 apply: 39 ms
+Tiinex Incoming 111 stage: 0 ms
+PASS direct Replace false: all original 51 files plus probe file exact, ignored bytes + Git HEAD unchanged; []
+Tiinex Incoming runtime prepared in 3 ms
+Tiinex Workspace source discovery: 1 roots, 1 qualified Workspaces in 659 ms (runtime preparation 0 ms; legacy independent subprocesses, concurrency 3; per-root min 659 ms, p95 659 ms, max 659 ms)
+Tiinex Incoming 111 comparison: 1723 ms
+Tiinex Incoming 111 snapshot materialization and qualification: 907 ms
+Tiinex Incoming 111 local qualification and Git state: 901 ms
+Tiinex Incoming 111 local inventory and ignored-path check: 10 ms
+Tiinex Incoming 111 mutation precondition: 20 ms
+Tiinex Incoming 111 plan (including any operator decisions): 941 ms
+PASS source drift after review blocks before mutation

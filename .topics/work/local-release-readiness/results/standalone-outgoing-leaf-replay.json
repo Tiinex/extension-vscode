@@ -1,0 +1,95 @@
+{
+  "fixtureOnly": true,
+  "originalArchiveSha256": "3fc2f1c8accb23d9414e8d80154460f7856c2f33c5c27f0197cecc41055e6e9f",
+  "parentCandidate": {
+    "id": ".topics/conversations/001-chat-1-2-fork-b/002-output.trace.md",
+    "path": ".topics/conversations/001-chat-1-2-fork-b/002-output.trace.md",
+    "schemaId": "tiinex.preservation.v1",
+    "sourceMode": "portable-node-local",
+    "boundary": "Portable local material; no GitHub provenance inferred.",
+    "role": "loaded-leaf-candidate",
+    "explicitOnly": true
+  },
+  "author": {
+    "status": "qualified",
+    "path": ".topics/conversations/001-chat-1-2-fork-b/002-1-synthetic-continuation-test-not-an-actual-transfer.trace.md",
+    "parentPath": ".topics/conversations/001-chat-1-2-fork-b/002-output.trace.md",
+    "selfIntegrity": "verified"
+  },
+  "manufacture": {
+    "status": "ready",
+    "verification": {
+      "preflight": "qualified",
+      "manufacturePath": "direct-qualified-model-to-package-v1",
+      "packageInspection": "valid",
+      "roundtrip": "passed"
+    },
+    "lineage": {
+      "prefix": "tiinex-core",
+      "mode": "continue",
+      "dimension": "002-2-1-1-1-1",
+      "parentDimension": "002-2-1-1-1",
+      "checkpointKind": "progression",
+      "authority": ""
+    },
+    "workspaces": [
+      {
+        "id": "111",
+        "materialization": "complete",
+        "qualification": "qualified",
+        "entryCount": 52,
+        "completenessState": "qualified"
+      },
+      {
+        "id": "business",
+        "materialization": "complete",
+        "qualification": "qualified",
+        "entryCount": 236,
+        "completenessState": "qualified"
+      },
+      {
+        "id": "core",
+        "materialization": "complete",
+        "qualification": "qualified",
+        "entryCount": 696,
+        "completenessState": "qualified"
+      },
+      {
+        "id": "interop-openai",
+        "materialization": "complete",
+        "qualification": "qualified",
+        "entryCount": 86,
+        "completenessState": "qualified"
+      },
+      {
+        "id": "native",
+        "materialization": "complete",
+        "qualification": "qualified",
+        "entryCount": 428,
+        "completenessState": "qualified"
+      },
+      {
+        "id": "vscode",
+        "materialization": "complete",
+        "qualification": "qualified",
+        "entryCount": 260,
+        "completenessState": "qualified"
+      }
+    ],
+    "primarySha256": "6f1b0d5b9dc052204694c7b52695e87f0bd1eaaded3f7be3e45372f0856e01ca"
+  },
+  "byteComparison": {
+    "exactOriginalFiles": 51,
+    "exactInheritedArchives": 5,
+    "newPaths": [
+      ".topics/conversations/001-chat-1-2-fork-b/002-1-synthetic-continuation-test-not-an-actual-transfer.trace.md"
+    ]
+  },
+  "partyCatalog": {
+    "status": "ready",
+    "state": "qualified-material",
+    "roleCount": 8,
+    "findings": []
+  },
+  "limits": "Actual Core author and manufacture on a disposable copy, not a mounted VS Code UI run. Synthetic Handoff not delivered."
+}

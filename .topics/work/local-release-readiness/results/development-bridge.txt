@@ -1,0 +1,47 @@
+REDUCED HISTORICAL TEST RECEIPT — NOT ORIGINAL RAW LOG
+Selected original outcome and diagnostic summary; routine successful per-case output omitted. Not a new test execution.
+Exact original remains recoverable from the unchanged predecessor carrier (retain outside Git):
+carrierFilename: tiinex-core-002-2-1-1-1-1-1-1-1-1-1-anchor-to-sigma.handoff-package.zip
+carrierSha256: a5f8238ba03bf671428325711c1c2801d8683203dc61d0d12d70c4f80bb58642
+workspaceId: vscode
+workspaceArchivePath: 001-3-vscode.workspace.zip
+workspaceArchiveSha256: 4cfc35c784f1c15c7cd85d7f9e835b770c1aca2ce4e9bc66f7a8f7609c2b54a7
+memberPath: .topics/work/local-release-readiness/results/development-bridge.txt
+memberBytes: 22534
+memberSha256: 2031fe83c6d2fd140592a004b585a5adf3184cb8cc0dd86e87198d92275ce2b5
+
+added 3 packages, and audited 4 packages in 692ms
+found 0 vulnerabilities
+Tiinex development test composition: local Core packed as lockfile 0.68.0; content sources installed through local npm tarballs: @tiinex/native, @tiinex/interop-openai. This is not a registry-release test.
+Tiinex Incoming fixture local qualification and Git state: 18 ms
+Tiinex Incoming fixture local inventory and ignored-path check: 5 ms
+Tiinex Incoming fixture mutation precondition: 33 ms
+Tiinex Incoming fixture local qualification and Git state: 16 ms
+Tiinex Incoming fixture local inventory and ignored-path check: 3 ms
+Tiinex Incoming fixture mutation precondition: 34 ms
+Tiinex Incoming fixture local qualification and Git state: 15 ms
+Tiinex Incoming fixture local inventory and ignored-path check: 3 ms
+Tiinex Incoming fixture merge analysis: 26 ms
+Tiinex Incoming fixture mutation precondition: 31 ms
+Tiinex Incoming fixture local qualification and Git state: 17 ms
+Tiinex Incoming fixture local inventory and ignored-path check: 3 ms
+Tiinex Incoming fixture merge analysis: 26 ms
+Tiinex Incoming fixture local qualification and Git state: 16 ms
+Tiinex Incoming fixture local inventory and ignored-path check: 3 ms
+Tiinex Incoming fixture merge analysis: 28 ms
+Tiinex Incoming fixture mutation precondition: 28 ms
+Tiinex Incoming fixture local qualification and Git state: 11 ms
+Tiinex Incoming fixture local inventory and ignored-path check: 3 ms
+Tiinex Incoming fixture mutation precondition: 24 ms
+Tiinex Incoming fixture local qualification and Git state: 11 ms
+Tiinex Incoming fixture local inventory and ignored-path check: 3 ms
+Tiinex Incoming fixture mutation precondition: 20 ms
+
+Exact final summary and supplemental output:
+200/200 Tiinex VS Code bridge core cases passed.
+✓ Transition Definition and Companion forms consume real Core-owned nested declaration creation contracts
+✓ Move/Rebase Explorer and Attach to Form expose one qualified Core planning/apply boundary
+{"status":"passed","memberMiB":129,"totalExtractedMiB":516,"innerArchiveBytes":135661396,"outerArchiveBytes":133021,"maxRssKiB":72464,"exactMembers":5,"crcAndDeclaredSizeFailClosed":true,"traversalDuplicateCollisionSymlinkAndOverwriteRejected":true}
+✓ large disk-backed carrier members and aggregate extraction have no historical fixed host ceiling
+PASS strict TS 5.8.3 Outgoing staging method; Windows TS6053 and old TS2345 and both TS2322 errors reproduced and corrected
+✓ Outgoing carried workspace staging preserves optional-path narrowing across ZIP callbacks

@@ -1,0 +1,13 @@
+Local source regression, not Windows acceptance.
+Baseline SHA-256 a4704469605c4d4fa73be6796ba9a3e5e54155ba0fa4c889f1ad6aaef9b81f16
+Bridge fixture exit 0
+PASS standalone Outgoing selection and explicit leaf authoring: exact source, exclusive alternatives, read-only ZIP, closed snapshot blocked, selected Parent retained across representation changes, changed/missing/unqualified Parent never replaced
+✓ Closed Workspace Discovery rows stay hidden until their own source changes
+208/208 Tiinex VS Code bridge core cases passed.
+✓ Transition Definition and Companion forms consume real Core-owned nested declaration creation contracts
+✓ Move/Rebase Explorer and Attach to Form expose one qualified Core planning/apply boundary
+✓ large disk-backed carrier members and aggregate extraction have no historical fixed host ceiling
+✓ Outgoing carried workspace staging preserves optional-path narrowing across ZIP callbacks
+Allocation 002: qualified; .topics/conversations/001-chat-1-2-fork-b/002-output.trace.md -> .topics/conversations/001-chat-1-2-fork-b/002-1-test-leaf-continuation.trace.md; selfIntegrity verified
+Allocation long: qualified; .topics/conversations/001-chat-1-2-fork-b/001-1-1-1-1-1-1-1-1-1-1-input.trace.md -> .topics/conversations/001-chat-1-2-fork-b/001-1-1-1-1-1-1-1-1-1-1-1-test-leaf-continuation.trace.md; selfIntegrity verified
+002 probe uses existing 111 source; long contrast uses a disposable copy with its later 002-output artifact omitted so preceding input is a leaf. Neither probe included in delivery. Initial probe missing required Interpretation Limits field was rejected; corrected body qualified.
