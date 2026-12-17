@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, readdir, rm } from 'node:fs/promises';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { prepareMarketplaceRelease, marketplaceChangelogPreparation, nextMarketplaceVersion } from '../scripts/prepare-marketplace-release.mjs';
+import { once } from 'node:events';
+import { prepareMarketplaceRelease, marketplaceChangelogPreparation, nextMarketplaceVersion, acquireMarketplaceLock } from '../scripts/prepare-marketplace-release.mjs';
 
 const version='2.3.4', next='2.3.5';
 const metadata=['CHANGELOG.md','package-lock.json','package.json'];
@@ -78,7 +79,48 @@ test('failed push leaves qualified local commit retryable, but no promoted VSIX'
 test('remote drift never gets overwritten or pushed over',async t=>{const f=await fixture(t,{remoteDrift:true});await assert.rejects(f.invoke(),/remote-drift/);assert.notEqual(f.remoteHead(),f.base);assert.notEqual(f.remoteHead(),f.git('rev-parse','HEAD'));await missing(f.output);});
 test('existing next-version output is not overwritten or committed',async t=>{const f=await fixture(t);await writeFile(f.output,'existing');await assert.rejects(f.invoke(),/output-exists/);assert.equal(await readFile(f.output,'utf8'),'existing');assert.equal(f.git('rev-parse','HEAD'),f.base);assert.equal(f.calls.length,0);});
 test('concurrent output is preserved at promotion',async t=>{const f=await fixture(t,{race:true});await assert.rejects(f.invoke(),/output-exists/);assert.equal(await readFile(f.output,'utf8'),'concurrent output');assert.equal(f.remoteHead(),f.base);await f.assertNoStage();});
-test('concurrent task lock blocks before mutations',async t=>{const f=await fixture(t);await mkdir(path.join(f.root,'.git','tiinex-marketplace-prepare.lock'));await assert.rejects(f.invoke(),/already-running/);assert.equal(f.calls.length,0);});
+const mutexFor=f=>path.join(f.root,'.git','tiinex-marketplace-prepare.lock');
+async function worker(t, code) {
+  const child=spawn(process.execPath,['--input-type=module','-e',code],{stdio:['ignore','ignore','inherit','ipc'],windowsHide:true});
+  const exit=once(child,'exit');
+  t.after(async()=>{if(child.exitCode===null && child.signalCode===null)child.kill('SIGKILL');await exit;});
+  await Promise.race([once(child,'message'),exit.then(()=>{throw Error('lock worker exited before ready');})]);
+  return {child,exit};
+}
+test('legacy empty lock is recovered and the ordinary release completes',async t=>{
+  const f=await fixture(t);await mkdir(mutexFor(f));const r=await f.invoke();assert.equal(r.status,'ready-for-manual-upload');assert.equal(r.version,next);await f.assertNoStage();
+});
+test('legacy empty lock is not reclaimed while another release worker is present',{timeout:30000},async t=>{
+  const f=await fixture(t);await mkdir(mutexFor(f));
+  await worker(t,`process.send('ready');setInterval(()=>{},1000); /* prepare-marketplace-release.mjs */`);
+  await assert.rejects(f.invoke(),/already-running/);assert.deepEqual(await readdir(mutexFor(f)),[]);assert.equal(f.calls.length,0);assert.equal(f.remoteHead(),f.base);
+});
+test('live process owner blocks, killed process owner is automatically reclaimed',{timeout:30000},async t=>{
+  const f=await fixture(t);const mutex=mutexFor(f);const url=new URL('../scripts/prepare-marketplace-release.mjs',import.meta.url).href;
+  const {child,exit}=await worker(t,`import {acquireMarketplaceLock} from ${JSON.stringify(url)}; await acquireMarketplaceLock(${JSON.stringify(mutex)},()=>{});process.send('ready');setInterval(()=>{},1000);`);
+  const prior=await readdir(mutex);assert.equal(prior.length,1);assert.match(prior[0],new RegExp(`^owner-${child.pid}-`));
+  await assert.rejects(f.invoke(),/already-running/);assert.deepEqual(await readdir(mutex),prior);assert.equal(f.calls.length,0);
+  child.kill('SIGKILL');await exit;
+  const r=await f.invoke();assert.equal(r.status,'ready-for-manual-upload');assert.equal(r.version,next);await f.assertNoStage();
+});
+test('concurrent acquisition publishes exactly one populated owner',async t=>{
+  const f=await fixture(t);const mutex=mutexFor(f);
+  const attempts=await Promise.allSettled(Array.from({length:5},()=>acquireMarketplaceLock(mutex,()=>{})));
+  const winners=attempts.filter(r=>r.status==='fulfilled');assert.equal(winners.length,1);
+  for(const r of attempts.filter(r=>r.status==='rejected'))assert.match(r.reason.message,/already-running/);
+  assert.equal((await readdir(mutex)).length,1);await winners[0].value();await f.assertNoStage();
+});
+test('concurrent retries of a stale empty lock cannot both acquire it',async t=>{
+  const f=await fixture(t);const mutex=mutexFor(f);await mkdir(mutex);
+  const attempts=await Promise.allSettled(Array.from({length:5},()=>acquireMarketplaceLock(mutex,()=>{})));
+  const winners=attempts.filter(r=>r.status==='fulfilled');assert.equal(winners.length,1);
+  for(const r of attempts.filter(r=>r.status==='rejected'))assert.match(r.reason.message,/already-running/);
+  await winners[0].value();await f.assertNoStage();
+});
+test('unknown lock contents are preserved and do not authorize a release',async t=>{
+  const f=await fixture(t);const mutex=mutexFor(f);await mkdir(mutex);const item=path.join(mutex,'unrecognized');await writeFile(item,'preserve me');
+  await assert.rejects(f.invoke(),/lock-recovery-unverified/);assert.equal(await readFile(item,'utf8'),'preserve me');assert.equal(f.calls.length,0);assert.equal(f.remoteHead(),f.base);
+});
 test('a later successful release bumps again without overwriting the first output',async t=>{const f=await fixture(t);const first=await f.invoke();const second=await f.invoke();assert.equal(second.version,'2.3.6');assert.equal(f.git('rev-parse','HEAD^'),first.sourceCommit);assert.equal(f.remoteHead(),second.sourceCommit);assert.equal(await readFile(first.output,'utf8'),'verified candidate');assert.equal(await readFile(second.output,'utf8'),'verified candidate');});
 test('non-master branch cannot start a release',async t=>{const f=await fixture(t);f.git('checkout','-b','feature');await assert.rejects(f.invoke(),/branch-required/);assert.equal(f.calls.length,0);assert.equal(f.remoteHead(),f.base);});
 test('Git commit hook rejection never pushes or qualifies an output',async t=>{const f=await fixture(t);await writeFile(path.join(f.root,'.git','hooks','pre-commit'),'#!/bin/sh\nexit 1\n',{mode:0o755});await assert.rejects(f.invoke(),/git commit/);assert.equal(f.remoteHead(),f.base);assert.equal(f.git('rev-parse','HEAD'),f.base);assert.equal(f.git('diff','--cached','--name-only'),'','failed partial commit does not leave a staged release');await missing(f.output);await f.assertNoStage();});

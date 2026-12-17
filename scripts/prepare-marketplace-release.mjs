@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { readFile, writeFile, lstat, mkdir, mkdtemp, link, rm, rmdir, realpath } from 'node:fs/promises';
-import { createHash } from 'node:crypto';
+import { readFile, writeFile, lstat, mkdir, mkdtemp, link, rm, rmdir, realpath, readdir, rename, unlink } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,6 +19,94 @@ const releaseMarker = (parent,version,blobs) => `Tiinex-Marketplace-Release: ${c
 const blocked = (reason, detail = '') => Error(`tiinex.marketplace.prepare.${reason}${detail ? ': ' + detail : ''}`);
 const splitPaths = value => value.split('\0').filter(Boolean);
 const samePaths = (a,b) => JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
+
+// Old versions left an empty directory on abrupt termination. Before
+// recovering an ownerless or dead-owner lock, look for a surviving release
+// process (including recognizable npm children). No age-based lock stealing.
+function assertNoReleaseWorker(mutex) {
+  let rows;
+  try {
+    if (process.platform === 'win32') {
+      const output = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        '$ErrorActionPreference="Stop"; Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,CommandLine | ConvertTo-Json -Compress'],
+        { encoding: 'utf8', windowsHide: true, timeout: 15000, maxBuffer: 8*1024*1024 });
+      rows = [JSON.parse(output)].flat().map(r => ({pid:r.ProcessId, ppid:r.ParentProcessId, name:r.Name, args:r.CommandLine}));
+    } else {
+      rows = execFileSync('ps',['-eo','pid=,ppid=,comm=,args='],{encoding:'utf8',timeout:15000,maxBuffer:8*1024*1024}).trim().split(/\r?\n/).map(line => {
+        const m = /^\s*(\d+)\s+(\d+)\s+(\S+)\s*(.*)$/.exec(line);
+        if (!m) throw Error('unreadable process list');
+        return {pid:Number(m[1]),ppid:Number(m[2]),name:m[3],args:m[4]};
+      });
+    }
+    if (!rows.some(r => r.pid === process.pid)) throw Error('current process missing');
+  } catch {
+    throw blocked('lock-recovery-unverified', `${mutex}; process inspection unavailable. Check that release tasks have stopped before removing the lock.`);
+  }
+  const own = new Set([process.pid]);
+  for (let pid=process.pid;;) {
+    const parent=rows.find(r=>r.pid===pid)?.ppid;
+    if (!parent || own.has(parent)) break;
+    own.add(parent); pid=parent;
+  }
+  const worker = rows.find(r => !own.has(r.pid) &&
+    /^(?:node|nodejs|npm|npx)(?:\.exe)?$/i.test(path.basename(r.name || '')) &&
+    (!r.args || /(?:prepare-marketplace-release|release-dependencies|release-validation|release-check|package-vsix(?:-release)?|verify-marketplace-vsix)\.mjs|(?:npm(?:-cli\.js)?|npx)\s+(?:run\s+(?:marketplace:prepare|release:(?:dependencies|check|audit)|vsix:release|test:transition-roundtrip|marketplace:verify)|ci\b|exec\b.*\bvsce\b)|(?:^|[\\/])vsce(?:\.js)?(?:\s|$)/i.test(r.args)));
+  if (worker) throw blocked('already-running', `${mutex}; possible release worker PID ${worker.pid}.`);
+}
+function ownerAlive(pid) {
+  try { process.kill(pid,0); return true; }
+  catch (error) { if (error.code === 'ESRCH') return false; return true; }
+}
+const lockOwnerPattern = /^owner-([1-9]\d*)-[0-9a-f-]{36}$/;
+async function lockEntries(mutex) {
+  try {
+    const info = await lstat(mutex);
+    if (!info.isDirectory() || info.isSymbolicLink()) throw blocked('lock-recovery-unverified', `${mutex}; unexpected lock representation.`);
+    return await readdir(mutex);
+  } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+}
+
+// Publish a populated owner directory atomically. Unlike mkdir followed by
+// writing an owner, this never exposes an empty *live* lock. A stale reaper
+// unlinks only the old unique marker and rmdir can never remove a populated
+// replacement. Unknown lock contents are preserved, not recursively removed.
+export async function acquireMarketplaceLock(mutex, report = console.log) {
+  const owner = `owner-${process.pid}-${randomUUID()}`;
+  const prepared = await mkdtemp(`${mutex}.pending-`);
+  try {
+    await writeFile(path.join(prepared,owner),'',{flag:'wx'});
+    for (let attempt=0;attempt<8;attempt++) {
+      const entries=await lockEntries(mutex);
+      if (entries) {
+        const match=entries.length===1 && lockOwnerPattern.exec(entries[0]);
+        if (entries.length && !match) throw blocked('lock-recovery-unverified', `${mutex}; unexpected lock contents are preserved.`);
+        if (match && ownerAlive(Number(match[1]))) throw blocked('already-running', `${mutex}; owner PID ${match[1]}.`);
+        assertNoReleaseWorker(mutex);
+        if (match) {
+          try { await unlink(path.join(mutex,entries[0])); }
+          catch (error) { if (error.code==='ENOENT') continue; throw error; }
+        }
+        try { await rmdir(mutex); }
+        catch (error) { if (['ENOENT','ENOTEMPTY','EEXIST'].includes(error.code)) continue; throw error; }
+        report(`Recovered interrupted Marketplace task lock${match ? ` (PID ${match[1]})` : ' (legacy empty lock)'}.`);
+      }
+      try { await rename(prepared,mutex); }
+      catch (error) {
+        // Windows may use EPERM/EACCES for an existing directory. Only
+        // retry when another lock really exists, not on arbitrary I/O errors.
+        if (['EEXIST','ENOTEMPTY','EPERM','EACCES'].includes(error.code) && await lockEntries(mutex)) continue;
+        throw error;
+      }
+      return async () => {
+        await unlink(path.join(mutex,owner));
+        // Only our marker is removed; never delete a competing owner.
+        try { await rmdir(mutex); }
+        catch (error) { if (!['ENOENT','ENOTEMPTY','EEXIST'].includes(error.code)) throw error; }
+      };
+    }
+    throw blocked('already-running', `${mutex}; concurrent lock acquisition, retry after the other task ends.`);
+  } finally { await rm(prepared,{recursive:true,force:true}); }
+}
 
 export function nextMarketplaceVersion(version) {
   if (!stableVersion.test(version || '')) throw blocked('invalid-version', String(version));
@@ -98,10 +186,9 @@ export async function prepareMarketplaceRelease({ root = ROOT, run, git, report 
   };
   if (path.relative(await realpath(root),await realpath(await g('rev-parse','--show-toplevel')))) throw blocked('repository-root-mismatch');
   if (await g('symbolic-ref','--short','HEAD') !== branch) throw blocked('branch-required', branch);
-  // Repository-local mutex survives npm ci. An interrupted process may leave
-  // the empty lock directory; never silently steal a possibly live task lock.
+  // Repository-local lock survives npm ci, but a dead owner is recoverable.
   const mutex = path.resolve(root,await g('rev-parse','--git-path','tiinex-marketplace-prepare.lock'));
-  try { await mkdir(mutex); } catch(error) { if(error.code==='EEXIST') throw blocked('already-running', mutex); throw error; }
+  const releaseLock = await acquireMarketplaceLock(mutex,report);
   try {
     let sourceCommit = await head();
     await assertClean(sourceCommit,'before-dependency-selection');
@@ -209,7 +296,7 @@ export async function prepareMarketplaceRelease({ root = ROOT, run, git, report 
       report(JSON.stringify(result,null,2));
       return result;
     } finally { await rm(stage,{recursive:true,force:true}); }
-  } finally { await rmdir(mutex); }
+  } finally { await releaseLock(); }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url)) await prepareMarketplaceRelease();
