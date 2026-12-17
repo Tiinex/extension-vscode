@@ -4,6 +4,8 @@ All notable user-visible changes to Tiinex for VS Code are documented here.
 
 ## Unreleased
 
+## 0.1.21
+
 ### User-facing changes since 0.1.19
 
 - Browse standalone Workspace directories and ZIPs in a separate Discovery view, including expandable Feed, Files and Lineage; receive them without first creating a package.
