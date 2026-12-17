@@ -4,6 +4,16 @@ All notable user-visible changes to Tiinex for VS Code are documented here.
 
 ## Unreleased
 
+### User-facing changes since 0.1.19
+
+- Browse standalone Workspace directories and ZIPs in a separate Discovery view, including expandable Feed, Files and Lineage; receive them without first creating a package.
+- Use separate Discovery folders, Close/Clear and shared startup Auto Clear, latest-branch filters and compact suffix display. Download copies are grouped into one canonical package row in Discovery and Incoming.
+- Open qualified packages automatically according to the Latest To Incoming policy, with optional same-prefix closure and Operator Party Handoff reveal.
+- Review matching standalone Workspaces, use the optional Explorer/Tiinex swap during Replace and prepare a Conversation-based Outgoing context while retaining the selected leaf as Parent.
+- Resume relevant Conversation continuity through Guided Entry even without a formal Handoff.
+- Refresh the Marketplace overview, operator reference and screenshots to reflect the five-view interface.
+- Add Marketplace, license and voluntary Ko-fi support badges, plus the native VS Code sponsor link.
+
 ## 0.1.20
 
 ### Fixed

@@ -11,6 +11,8 @@ node_modules/typescript/**
 .vscode/**
 dist-audit/**
 tools/**
+docs/2026-10-10-sigma-build-blocker-and-grounding-gaps.md
+docs/2026-10-11-transition-snapshot-integration-retest.md
 docs/KODAX-CARRIER-MAJOR-002-STATUS.md
 docs/PACK-DOGFOOD.md
 docs/SIGMA-WINDOWS-DOGFOOD.md

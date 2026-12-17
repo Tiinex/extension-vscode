@@ -29,8 +29,8 @@ If a machine-specific path appears in a picker, crop or retake rather than blurr
 
 ## Clip 1 — Display Options
 
-1. Open **Discovery**.
-2. Click the single **Display Options** gear.
+1. Open **Discovery: Packages**.
+2. Click the single **Display Options** control.
 3. Hold long enough to show the icon, text and checked state for **Files projection**, **Full lineage**, and **Delta only**.
 4. Toggle **Delta only** once and confirm.
 5. Re-open **Display Options** so the changed checked state is visible.
@@ -72,6 +72,10 @@ Use only a disposable changed Workspace.
 4. End before commit or push.
 
 Success evidence: staging is predictable and a useful commit message does not depend on an unnecessary manual staging step.
+
+## Additional still images
+
+Prefer compact, readable stills for Marketplace. Include both Discovery sections and a real Guided Entry or Handoff flow. Keep example roles and package names clearly illustrative. Do not turn historic evidence into current instructions. The current public screenshots live in `media/`; retain only the necessary captures, not full videos or duplicate archives.
 
 ## Evidence notes
 

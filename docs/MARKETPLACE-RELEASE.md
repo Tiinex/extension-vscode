@@ -44,11 +44,11 @@ A Marketplace candidate must:
 5. Package with the official VS Code Extension Manager (`@vscode/vsce`) in the release workflow. The public repository uses `master`; use `vsce package --githubBranch master` (or the exact release ref as the content/image base), not the implicit `main` branch. The generated internal `dist/*.vsix` is excluded from official package contents. `package-lock.json` must be explicitly re-included in `.vscodeignore` because vsce otherwise excludes it and the exact package/release audit requires it. After official packaging, verify the **actual official output** against the strict internal archive produced by prepublish, including the exact runtime, content packages, lockfile, compiled files, skill and media bytes:
 
    ```bash
-   npx @vscode/vsce package --githubBranch master --out ../tiinex-marketplace-0.1.8.vsix
-   npm run marketplace:verify -- ../tiinex-marketplace-0.1.8.vsix
+   npx @vscode/vsce package --githubBranch master --out ../tiinex-marketplace-<version>.vsix
+   npm run marketplace:verify -- ../tiinex-marketplace-<version>.vsix
    ```
 
-   Replace `0.1.8` with the reviewed release version if it changes. The verifier also repeats the isolated first-use probe against the official archive. A passing internal VSIX alone is not the final artifact gate.
+   Replace `<version>` with the reviewed release version. The verifier also repeats the isolated first-use probe against the official archive. A passing internal VSIX alone is not the final artifact gate.
 6. Publish the same qualified revision; do not rebuild from a different branch or working tree after qualification.
 7. Preserve `@tiinex/core` as the semantic authority. Marketplace packaging must not introduce VS Code-only copies of Core qualification, allocation, route, participant, or render semantics.
 8. Keep extension `src`, tests, `.topics`, local development state, and `dist-audit` out of the shipped Marketplace payload. Bundled `@tiinex/core` runtime files must match Core's own npm package file projection exactly. The release composition must include the exact published first-party Native and Interop OpenAI content dependencies; the internal packer carries explicitly declared, dependency-free content packages using their own npm pack projections. An unreviewed transitive production dependency is not silently discarded.
@@ -91,7 +91,7 @@ The publish job should be protected by the repository's release environment / ap
 
 ## Marketplace presentation
 
-The Marketplace page is driven from the root `README.md`. It is user-facing English with a real development capture at `media/operator-workflow.png`, first-run and receive walkthroughs, safety boundaries, and explicit MVP limitations. Review the capture for disclosure before publication. The manifest carries:
+The Marketplace page is driven from the root `README.md`. It presents the five current views, real development screenshots under `media/`, first-run and receive walkthroughs, safety boundaries, and explicit MVP limitations. The linked operator reference is current user guidance; historical development notes are not setup instructions. Review every screenshot for disclosure before publication. Do not ship an earlier prepared VSIX after changing documentation; commit and push the revised source, then run the ordinary task for the next patch and qualify the new exact archive. The manifest carries:
 
 - Tiinex publisher identity (`tiinex`).
 - repository, homepage, issue tracker, searchable keywords, category, and Free pricing.

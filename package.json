@@ -1357,6 +1357,9 @@
     "url": "https://github.com/Tiinex/extension-vscode/issues"
   },
   "pricing": "Free",
+  "sponsor": {
+    "url": "https://ko-fi.com/tiinusen"
+  },
   "icon": "media/tiinex-marketplace.png",
   "galleryBanner": {
     "color": "#123a52",
