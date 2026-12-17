@@ -4,9 +4,17 @@ All notable user-visible changes to Tiinex for VS Code are documented here.
 
 ## Unreleased
 
+## 0.1.20
+
 ### Fixed
 
 - Recover interrupted Marketplace preparation locks on retry without allowing simultaneous release tasks.
+
+
+### Maintenance
+
+- Update @tiinex/core to 0.70.0 (previously 0.68.0).
+- Update @tiinex/native to 0.9.0 (previously 0.7.0).
 
 ## 0.1.19
 

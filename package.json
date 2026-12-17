@@ -2,7 +2,7 @@
   "name": "tiinex-vscode",
   "displayName": "Tiinex",
   "description": "Keep project work and AI-assisted sessions connected with portable Workspaces, reviewable Handoffs and explicit Git workflows.",
-  "version": "0.1.19",
+  "version": "0.1.20",
   "publisher": "tiinex",
   "license": "Apache-2.0",
   "engines": {
@@ -1327,9 +1327,9 @@
     "marketplace:prepare": "node scripts/prepare-marketplace-release.mjs"
   },
   "dependencies": {
-    "@tiinex/core": "0.68.0",
+    "@tiinex/core": "0.70.0",
     "@tiinex/interop-openai": "0.29.0",
-    "@tiinex/native": "0.7.0"
+    "@tiinex/native": "0.9.0"
   },
   "devDependencies": {
     "@types/node": "22.10.2",
